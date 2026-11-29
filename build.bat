@@ -4,10 +4,10 @@ rem Needs Python 3.9+ for Windows (python.org). Run this file by double-clicking
 setlocal
 cd /d "%~dp0"
 
-where py >nul 2>nul
-if %errorlevel%==0 (set "PY=py -3") else (set "PY=python")
+call find_python.bat
+if not defined PYEXE goto :nopython
 
-%PY% -m venv .venv
+%PYEXE% -m venv .venv
 if errorlevel 1 goto :err
 call .venv\Scripts\activate.bat
 python -m pip install --upgrade pip
@@ -25,7 +25,15 @@ echo   Program : dist\HRAutoPunch\HRAutoPunch.exe
 echo   Download: dist\HRAutoPunch-portable.zip  (unzip anywhere and run HRAutoPunch.exe)
 exit /b 0
 
+:nopython
+echo.
+echo Python 3.9 or newer (with tkinter) was not found. Install it (winget install -e --id Python.Python.3.12 --scope user),
+echo sign out and in again, then run this file again.
+pause
+exit /b 1
+
 :err
 echo.
 echo Build failed. See the messages above.
+pause
 exit /b 1
