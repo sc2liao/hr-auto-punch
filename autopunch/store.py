@@ -147,12 +147,13 @@ class UserState:
             self.data["skips"].pop(day.isoformat(), None)
             self.save()
 
-    def prune(self, keep_from: date) -> None:
-        """Forget decisions and punch markers for days older than keep_from (future skips are kept)."""
-        limit = keep_from.isoformat()
+    def prune(self, done_from: date, skips_from: date) -> None:
+        """Forget punch markers older than done_from and skip decisions older than skips_from.
+        Skips for future days (an announced company event) are always kept."""
+        limits = {"done": done_from.isoformat(), "skips": skips_from.isoformat()}
         with _lock:
             changed = False
-            for key in ("skips", "done"):
+            for key, limit in limits.items():
                 for day in [d for d in self.data[key] if d < limit]:
                     del self.data[key][day]
                     changed = True

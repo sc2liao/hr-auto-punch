@@ -20,6 +20,14 @@ except Exception:  # tray libraries missing: the window still works
     pystray = None
 
 TIME_RE = re.compile(r"^\d{1,2}:\d{2}$")
+# manual scan periods -> number of days back from today
+SCAN_PERIODS = {
+    "Last 2 weeks": lambda: 14,
+    "Last month": lambda: 31,
+    "Last 3 months": lambda: 92,
+    "Last 6 months": lambda: 183,
+    "This year": lambda: max(14, (date.today() - date(date.today().year, 1, 1)).days),
+}
 COLORS = {
     "ok": (46, 160, 67),
     "idle": (130, 130, 130),
@@ -226,13 +234,19 @@ class StatusWindow(tk.Toplevel):
         ttk.Button(bar, text="Send correction...", command=self._send).pack(side="left", padx=6)
         ttk.Button(bar, text="Skip (no punch needed)", command=lambda: self._decide("skip", "no punch needed")).pack(side="left")
         ttk.Button(bar, text="Already handled", command=lambda: self._decide("skip", "already handled")).pack(side="left", padx=6)
-        ttk.Button(bar, text="Refresh", command=self.app.rescan).pack(side="right")
+        ttk.Button(bar, text="Scan now", command=self._scan_now).pack(side="right")
+        self.v_period = tk.StringVar(value="Last 2 weeks")
+        ttk.Combobox(bar, textvariable=self.v_period, values=list(SCAN_PERIODS), state="readonly", width=14).pack(
+            side="right", padx=(0, 6)
+        )
+        ttk.Label(bar, text="Scan period:").pack(side="right", padx=(0, 4))
         help_text = (
             "Send correction: fills the HR 'Punch record amendment' form (you confirm the times first).\n"
             "Skip: no punch needed that day (company event, etc.); the day is never punched or listed again.\n"
             "Already handled: you dealt with it outside the site; same effect as Skip, only the note differs.\n"
-            "The last two weeks are checked on the HR site once a day (and when you press Refresh), so days you fix on\n"
-            "the site disappear by themselves. Skipped days can be restored in Settings."
+            "The last two weeks are checked on the HR site when the program starts or you sign in. Pick a longer period\n"
+            "and press Scan now to list older days. Days you fix on the site disappear by themselves.\n"
+            "Skipped days can be restored in Settings."
         )
         ttk.Label(frame, text=help_text, foreground="#555", justify="left", wraplength=640).pack(anchor="w", pady=(8, 0))
 
@@ -370,6 +384,10 @@ class StatusWindow(tk.Toplevel):
     def _selected_days(self) -> List[date]:
         return [date.fromisoformat(i) for i in self.tree.selection()]
 
+    def _scan_now(self):
+        days = SCAN_PERIODS[self.v_period.get()]()
+        self.app.rescan(days)
+
     def _decide(self, kind: str, note: str = ""):
         days = self._selected_days()
         if not days:
@@ -460,9 +478,10 @@ class StatusWindow(tk.Toplevel):
             for index, iid in enumerate(ordered):
                 self.tree.move(iid, "", index)
         n = len(eng.missed)
+        span = f" ({eng.scan_range[0]} to {eng.scan_range[1]})" if eng.scan_range else ""
         self.v_missed_hint.set(
-            f"{n} day{'s' if n != 1 else ''} without a full punch record. Pick what to do with each."
-            if n else "Nothing to review."
+            f"{n} day{'s' if n != 1 else ''} without a full punch record{span}. Pick what to do with each."
+            if n else f"Nothing to review{span}."
         )
 
         # settings (load once per user)
@@ -638,8 +657,10 @@ class App:
         except OSError as exc:
             messagebox.showerror("Start with Windows", str(exc))
 
-    def rescan(self) -> None:
-        threading.Thread(target=self.engine.scan, daemon=True).start()
+    def rescan(self, days: Optional[int] = None) -> None:
+        """Manual scan. Without a period it repeats the last one."""
+        window = days or self.engine.scan_days
+        threading.Thread(target=lambda: self.engine.scan(window, automatic=False), daemon=True).start()
 
     def punch_now(self, kind: str) -> None:
         if not self.engine.client:

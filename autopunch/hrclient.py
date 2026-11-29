@@ -308,8 +308,20 @@ class HRClient:
         return f"Sent {button['label'] or 'punch ' + kind}"
 
     # ----- attendance
-    def attendance(self) -> Dict[date, DayRecord]:
+    def attendance(self, start: Optional[date] = None, end: Optional[date] = None) -> Dict[date, DayRecord]:
+        """Attendance rows. Without dates: what the page shows by default (about two months).
+        With dates: the same search the page's own date selectors do."""
         body = self._fetch("/AttRecords/personal")
+        if start and end:
+            forms = [f for f in parse_forms(body) if re.search(r"/att_records/?$", f["action"], re.I)]
+            if not forms:
+                raise HRError("The attendance search form was not found (the page layout may have changed)")
+            overrides = {}
+            for prefix, day in (("started", start), ("ended", end)):
+                overrides[f"data[AttRecord][{prefix}][year]"] = str(day.year)
+                overrides[f"data[AttRecord][{prefix}][month]"] = f"{day.month:02d}"
+                overrides[f"data[AttRecord][{prefix}][day]"] = f"{day.day:02d}"
+            body = self._fetch(forms[0]["action"], build_payload(forms[0], overrides))
         table = re.search(r'<table[^>]*id="data_list"[\s\S]*?</table>', body)
         chunk = table.group(0) if table else body
         records: Dict[date, DayRecord] = {}

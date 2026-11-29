@@ -11,6 +11,8 @@ from .store import Accounts, UserState
 TICK_SECONDS = 10
 SCAN_DAYS_BACK = 14  # the missed-day list covers two weeks; older days are neither listed nor stored
 RETRY_SCAN_SECONDS = 10 * 60  # after a failed scan (for example offline)
+DEFAULT_PAGE_DAYS = 45  # the site's attendance page shows about two months by default; longer needs a date search
+SKIP_KEEP_DAYS = 400  # skip decisions are tiny, keep them about a year so long manual scans stay correct
 OUT_GRACE = timedelta(minutes=5)  # keep trying the 18:00 punch for a few minutes
 
 
@@ -60,9 +62,9 @@ class Engine:
         self._thread: Optional[threading.Thread] = None
         # when to read the HR site and rebuild the missed-day list (it is never saved, only rebuilt)
         self._force_scan = True
-        self._last_scan_date: Optional[date] = None
-        self._after_out_scan: Optional[date] = None
         self._retry_after = 0.0
+        self.scan_days = SCAN_DAYS_BACK  # window of the last scan (the automatic one is two weeks)
+        self.scan_range = None  # (first day, last day) of the last scan
         self._fail = {}  # (iso day, kind) -> (count, next_try_epoch)
 
     # ------------------------------------------------------------------ lifecycle
@@ -120,9 +122,9 @@ class Engine:
             self.needs_login = False
             self._fail.clear()
             self._force_scan = True
+            self.scan_days = SCAN_DAYS_BACK
         self._log(f"Signed in as {username}")
         self._set("ok", "Signed in")
-        threading.Thread(target=self.scan, daemon=True).start()
 
     def auto_sign_in(self) -> bool:
         """Sign in the last user when a password is remembered. Returns True if a sign-in was started."""
@@ -172,7 +174,7 @@ class Engine:
             return
         now = datetime.now()
         if self._scan_due(now):
-            self.scan()
+            self.scan(self.scan_days, automatic=True)
         self._auto_punch(now)
         self._refresh_next(now)
 
@@ -272,31 +274,26 @@ class Engine:
         return (datetime.combine(date.today(), t_out) + OUT_GRACE).time()
 
     def _scan_due(self, now: datetime) -> bool:
-        """Scan at sign-in, once per day, once after the day's punching is over, and on request."""
-        if time.time() < self._retry_after:
-            return False
-        if self._force_scan or self._last_scan_date != now.date():
-            return True
-        return now.time() >= self._cutoff() and self._after_out_scan != now.date()
+        """The automatic scan runs when the program starts or you sign in, and after our own punches/corrections."""
+        return self._force_scan and time.time() >= self._retry_after
 
-    def scan(self) -> List[MissedDay]:
+    def scan(self, days_back: int = SCAN_DAYS_BACK, automatic: bool = False) -> List[MissedDay]:
+        """Read the HR site and rebuild the list of workdays that still need a punch. Nothing is saved."""
         if not self.client or not self.state:
             return []
         st = self.state
-        started = datetime.now()
         self._force_scan = False
-        self._last_scan_date = started.date()
-        if started.time() >= self._cutoff():
-            self._after_out_scan = started.date()
         try:
             with self._lock:
-                recs = self.client.attendance()
-                pending = self.client.pending_amendments()
                 now = datetime.now()
                 today = now.date()
-                _, t_out = self._times()
-                cutoff = (datetime.combine(today, t_out) + OUT_GRACE).time()
-                oldest = today - timedelta(days=SCAN_DAYS_BACK)
+                oldest = today - timedelta(days=days_back)
+                if days_back > DEFAULT_PAGE_DAYS:
+                    recs = self.client.attendance(oldest, today)
+                else:
+                    recs = self.client.attendance()
+                pending = self.client.pending_amendments()
+                cutoff = self._cutoff()
                 missed: List[MissedDay] = []
                 for day in sorted(recs):
                     rec = recs[day]
@@ -318,14 +315,19 @@ class Engine:
             return []
         except HRError as exc:
             self._log(f"Scan failed: {exc}", "WARN")
-            self._last_scan_date = None  # not scanned today yet: try again soon
-            self._retry_after = time.time() + RETRY_SCAN_SECONDS
+            if automatic:  # offline at start-up: try again in a few minutes
+                self._force_scan = True
+                self._retry_after = time.time() + RETRY_SCAN_SECONDS
             return self.missed
         self._retry_after = 0.0
-        st.prune(oldest)  # keep the saved data small: nothing older than the look-back window matters
+        self.scan_days = days_back
+        self.scan_range = (oldest, today)
+        # keep the saved data small: punch markers only for the automatic window, skips for about a year
+        st.prune(today - timedelta(days=SCAN_DAYS_BACK), today - timedelta(days=SKIP_KEEP_DAYS))
         self.missed = missed
-        self._log(f"Scan: {len(missed)} day(s) need review")
-        self._notify_missed_once()
+        self._log(f"Scan {oldest} to {today}: {len(missed)} day(s) need review")
+        if automatic and days_back <= SCAN_DAYS_BACK:
+            self._notify_missed_once()
         self._on_change()
         return missed
 
@@ -361,7 +363,6 @@ class Engine:
             self.state.unskip(day)
             self._log(f"Restored {day} (no longer skipped)")
         self._scan_soon()
-        threading.Thread(target=self.scan, daemon=True).start()
         self._on_change()
 
     def skipped_days(self) -> List[Tuple[str, str]]:
@@ -412,7 +413,6 @@ class Engine:
                 self._log(f"Correction {day} failed: {msg}", "ERROR")
             results.append((day, ok, msg))
         self._scan_soon()
-        threading.Thread(target=self.scan, daemon=True).start()
         return results
 
     # ------------------------------------------------------------------ status text

@@ -92,6 +92,10 @@ project was written: missed-day scan, skip rules, no double punch, one notificat
   A pending correction shows `Attendance Correction(09:00,18:00)-Apply` in cell 5.
 - Pending forms: `GET /cohu/WfInstances/form_trail`; punch amendments show `申覆日期:YYYY-MM-DD(...)`
   and status `Pending`.
+- Leave records: `GET /cohu/LeaveRecords/personal` holds a search form posting to `/cohu/leave_records` with
+  `data[LeaveRecord][start_date|end_date][year|month|day]` (month/day zero-padded) and `utp_*` checkboxes (leave types).
+  Result columns: Department, Employee Number, Name, Leave Type, Deputy, Duration, days, Evidence, Reason, Remarks.
+  `HRClient.leave_records()` ticks every `utp_*` box; **this live search was not verified against the site when written**.
 - Calendar: `GET /cohu/Users/calendar_listing/YYYY-MM-15` returns a month; day links are
   `.../calendar_listing/YYYY-MM-DD` with a label (e.g. 休息日, 例假日, holiday names) for non-workdays.
 - Correction form: `GET /cohu/LeaveRecords/form_attapply_apply/wfProcessId:14/start_date:D/end_date:D/from:AttRecords.personal`.
