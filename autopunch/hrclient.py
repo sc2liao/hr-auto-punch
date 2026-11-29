@@ -23,7 +23,7 @@ from . import paths
 
 BASE = "https://femascloud.com/cohu"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HRAutoPunch/0.1"
-TIMEOUT = 30
+TIMEOUT = 60
 
 
 class HRError(Exception):
@@ -218,7 +218,12 @@ class HRClient:
     def __init__(self):
         self._jar = http.cookiejar.CookieJar()
         self._opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(self._jar))
-        self._opener.addheaders = [("User-Agent", UA), ("Accept-Language", "en-US,en;q=0.8")]
+        self._opener.addheaders = [
+            ("User-Agent", UA),
+            ("Accept", "*/*"),
+            ("Accept-Language", "en-US,en;q=0.8"),
+            ("Referer", BASE + "/Users/main"),
+        ]
         self._cred: Optional[Tuple[str, str]] = None
         self._calendar_cache: Dict[str, Optional[Dict[date, str]]] = {}
 
@@ -236,16 +241,20 @@ class HRClient:
             req.add_header("X-Requested-With", "XMLHttpRequest")
         if body is not None:
             req.add_header("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
-        try:
-            with self._opener.open(req, timeout=TIMEOUT) as resp:
-                return resp.geturl(), resp.read().decode("utf-8", errors="replace")
-        except urllib.error.HTTPError as exc:
-            raise HRError(f"HTTP {exc.code} for {url}") from exc
-        except (urllib.error.URLError, OSError) as exc:
-            raise HRError(f"Network error: {exc}") from exc
+        attempts = 2 if data is None else 1  # reading a page twice is harmless; sending a form twice is not
+        for attempt in range(attempts):
+            try:
+                with self._opener.open(req, timeout=TIMEOUT) as resp:
+                    return resp.geturl(), resp.read().decode("utf-8", errors="replace")
+            except urllib.error.HTTPError as exc:
+                raise HRError(f"HTTP {exc.code} for {url}") from exc
+            except (urllib.error.URLError, OSError) as exc:
+                if attempt + 1 >= attempts:
+                    raise HRError(f"Network error: {exc}") from exc
+        raise HRError("Network error")
 
     @staticmethod
-    def _not_found(what: str, label: str, body: str, forms: List[dict]) -> HRError:
+    def _not_found(what: str, label: str, body: str, forms: List[dict], hint: str = "") -> HRError:
         """Explain a missing form and save the page to data/debug so the layout can be checked."""
         saved = ""
         try:
@@ -258,7 +267,9 @@ class HRClient:
         except OSError:
             pass
         seen = ", ".join(f"{f['action'] or '(no action)'} [{len(f['inputs'])} fields]" for f in forms) or "none"
-        return HRError(f"The {what} was not found. Forms seen on the page: {seen}.{saved}")
+        title = re.search(r"<title[^>]*>([\s\S]*?)</title>", body, re.I)
+        info = f"page title '{_text(title.group(1))[:50] if title else ''}', {len(body)} characters"
+        return HRError(f"The {what} was not found ({info}{', ' + hint if hint else ''}). Forms seen: {seen}.{saved}")
 
     @staticmethod
     def _is_login_page(url: str, body: str) -> bool:
@@ -369,8 +380,7 @@ class HRClient:
                 overrides[f"data[AttRecord][{prefix}][month]"] = f"{day.month:02d}"
                 overrides[f"data[AttRecord][{prefix}][day]"] = f"{day.day:02d}"
             body = self._fetch(form["action"], build_payload(form, overrides))
-        table = re.search(r'<table[^>]*id="data_list"[\s\S]*?</table>', body)
-        chunk = table.group(0) if table else body
+        chunk = body  # rows are recognised by their dated first cell, wherever the table sits
         records: Dict[date, DayRecord] = {}
         for row in re.findall(r"<tr[^>]*>([\s\S]*?)</tr>", chunk):
             m = re.search(r'<td[^>]*title="(\d{4}-\d{2}-\d{2})"', row)
@@ -389,7 +399,11 @@ class HRClient:
                 irregular=cells[7],
             )
         if not records:
-            raise HRError("Could not read the attendance table (the page layout may have changed)")
+            dated = len(re.findall(r'title="\d{4}-\d{2}-\d{2}"', body))
+            raise self._not_found(
+                "attendance table", "attendance_page", body, parse_forms(body),
+                f"data_list {'present' if 'data_list' in body else 'missing'}, {dated} dated cells",
+            )
         return records
 
     def pending_amendments(self) -> Dict[date, str]:
