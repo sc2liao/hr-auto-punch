@@ -24,6 +24,7 @@ test suite or framework unless asked.
 | `autopunch/paths.py` | `data/` lives next to the program (or next to the .exe when frozen). |
 | `autopunch/ui.py` | tkinter windows + pystray tray icon. All tkinter calls run on the main thread via `App.post()`. |
 | `run.bat`, `build.bat` | Windows helpers (CRLF line endings, keep them CRLF). |
+| `find_python.bat` | Called by both: finds a working Python 3.9+ with tkinter (py launcher, PATH, standard install folders; rejects the Microsoft Store placeholder) and sets `PYEXE`. |
 | `ci/build.yml` | GitHub Actions workflow. Belongs in `.github/workflows/` (that folder is write-protected for remote tools, so it sits in `ci/`). |
 
 Data written at runtime goes to `data/` (git-ignored: accounts, DPAPI-encrypted passwords, logs).
@@ -40,6 +41,10 @@ py -3 -m venv .venv
 ```
 
 `run.bat` does exactly this on first run and then starts `pythonw.exe main.py`.
+
+Gotcha: right after installing Python, a double-clicked `.bat` may not see it until the user signs out and in
+(Explorer keeps the old PATH). `find_python.bat` also searches `%LOCALAPPDATA%\Programs\Python\Python3*`
+to cover that. `winget install -e --id Python.Python.3.12 --scope user` is the no-admin install.
 
 Check the install:
 

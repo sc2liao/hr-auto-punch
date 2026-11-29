@@ -163,6 +163,20 @@ class DayRecord:
 
 
 @dataclass
+class LeaveItem:
+    leave_type: str
+    period: str  # e.g. "2026-09-21(Mon) 09:00 ~ 2026-09-23(Wed) 18:00"
+    length: str  # e.g. "3.0Day0Hours"
+    reason: str = ""
+    remarks: str = ""
+
+    @property
+    def first_day(self) -> str:
+        m = re.search(r"\d{4}-\d{2}-\d{2}", self.period)
+        return m.group(0) if m else ""
+
+
+@dataclass
 class HomeInfo:
     user_id: str = ""
     buttons: List[dict] = field(default_factory=list)  # {"shift","period","type","label"}
@@ -180,7 +194,12 @@ class HRClient:
 
     # ----- low level
     def _request(self, path: str, data=None, ajax: bool = False) -> Tuple[str, str]:
-        url = path if path.startswith("http") else BASE + path
+        if path.startswith("http"):
+            url = path
+        elif path.startswith("/cohu/"):  # a link or form action taken from a page already has the /cohu prefix
+            url = "https://femascloud.com" + path
+        else:
+            url = BASE + path
         body = urllib.parse.urlencode(data).encode("utf-8") if data is not None else None
         req = urllib.request.Request(url, data=body)
         if ajax:
@@ -324,6 +343,61 @@ class HRClient:
             if m and "Pending" in text and "Punch record amendment" in text:
                 result[datetime.strptime(m.group(1), "%Y-%m-%d").date()] = m.group(2)
         return result
+
+    # ----- leave records for a period
+    def leave_records(self, start: date, end: date) -> List[LeaveItem]:
+        """The same list as the site's 'Leave records' page, for any period."""
+        page = self._fetch("/LeaveRecords/personal")
+        forms = [f for f in parse_forms(page) if re.search(r"/leave_records/?$", f["action"], re.I)]
+        if not forms:
+            raise HRError("The leave search form was not found (the page layout may have changed)")
+        form = forms[0]
+        overrides = {}
+        for prefix, day in (("start_date", start), ("end_date", end)):
+            overrides[f"data[LeaveRecord][{prefix}][year]"] = str(day.year)
+            overrides[f"data[LeaveRecord][{prefix}][month]"] = f"{day.month:02d}"
+            overrides[f"data[LeaveRecord][{prefix}][day]"] = f"{day.day:02d}"
+        for item in form["inputs"]:  # tick every leave type so nothing is filtered out
+            name = item.get("name") or ""
+            if item["type"] == "checkbox" and name.startswith("data[LeaveRecord][utp_"):
+                overrides[name] = item["value"] or "1"
+        body = self._fetch(form["action"], build_payload(form, overrides))
+        return self._parse_leave_table(body)
+
+    @staticmethod
+    def _parse_leave_table(body: str) -> List[LeaveItem]:
+        items: List[LeaveItem] = []
+        headers: List[str] = []
+        for row in re.findall(r"<tr[^>]*>([\s\S]*?)</tr>", body):
+            cells = [_text(c) for c in re.findall(r"<t[dh][^>]*>([\s\S]*?)</t[dh]>", row)]
+            if not headers and any(c.startswith("Leave Type") for c in cells):
+                headers = cells
+                continue
+            if not headers or len(cells) < 7:
+                continue
+            if not re.search(r"\d{4}-\d{2}-\d{2}", " ".join(cells)):
+                continue
+
+            def col(names, default):
+                for i, h in enumerate(headers):
+                    if any(h.startswith(n) for n in names):
+                        return i
+                return default
+
+            def at(i):
+                return cells[i] if 0 <= i < len(cells) else ""
+
+            items.append(
+                LeaveItem(
+                    leave_type=at(col(("Leave Type",), 3)),
+                    period=at(col(("Duration",), 5)),
+                    length=at(col(("days",), 6)),
+                    reason=at(col(("Reason",), 8)),
+                    remarks=at(col(("Remarks",), 9)),
+                )
+            )
+        items.sort(key=lambda x: x.first_day, reverse=True)
+        return items
 
     # ----- calendar (rest days / holidays)
     def special_days(self, year: int, month: int) -> Optional[Dict[date, str]]:

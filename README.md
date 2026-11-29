@@ -36,7 +36,7 @@ First run installs two small libraries (`pystray`, `Pillow`) into a local `.venv
 
 **Portable .exe:** double-click `build.bat`. It creates
 `dist\HRAutoPunch\HRAutoPunch.exe` and `dist\HRAutoPunch-portable.zip`. Unzip the zip anywhere and run
-`HRAutoPunch.exe`. If the folder is on GitHub, the workflow in `.github/workflows/build.yml` builds the same
+`HRAutoPunch.exe`. If you put the project on GitHub, move `ci/build.yml` to `.github/workflows/build.yml`; it builds the same
 zip (run it from the Actions tab, or push a tag such as `v0.1.0` to attach it to a release).
 
 ## Files and privacy

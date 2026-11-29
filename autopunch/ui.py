@@ -4,7 +4,7 @@ import re
 import threading
 import tkinter as tk
 import webbrowser
-from datetime import date
+from datetime import date, timedelta
 from tkinter import messagebox, ttk
 from typing import Callable, List, Optional
 
@@ -165,18 +165,23 @@ class StatusWindow(tk.Toplevel):
         super().__init__(app.root)
         self.app = app
         self.title(f"HR Auto Punch {__version__}")
-        self.geometry("680x500")
-        self.minsize(560, 420)
+        self.geometry("720x600")
+        self.minsize(600, 520)
         self.protocol("WM_DELETE_WINDOW", app.hide_window)
 
         self.tabs = ttk.Notebook(self)
         self.tabs.pack(fill="both", expand=True, padx=8, pady=8)
+        self._leave_loaded_for = None
         self._build_status()
         self._build_missed()
+        self._build_leave()
         self._build_log()
         self._build_settings()
         self.tabs.bind("<<NotebookTabChanged>>", lambda e: self.refresh())
         self.refresh()
+
+    def _current_tab(self) -> str:
+        return self.tabs.tab(self.tabs.select(), "text")
 
     # ----- tabs
     def _build_status(self):
@@ -223,6 +228,89 @@ class StatusWindow(tk.Toplevel):
         ttk.Button(bar, text="Already handled", command=lambda: self._decide("skip", "already handled")).pack(side="left", padx=6)
         ttk.Button(bar, text="Remind me tomorrow", command=lambda: self._decide("snooze")).pack(side="left")
         ttk.Button(bar, text="Refresh", command=self.app.rescan).pack(side="right")
+        help_text = (
+            "Send correction: fills the HR 'Punch record amendment' form (you confirm the times first).\n"
+            "Skip: no punch needed that day (company event, etc.); the day is never punched or listed again.\n"
+            "Already handled: you dealt with it outside the site; same effect as Skip, only the note differs.\n"
+            "Remind me tomorrow: just hides the day until tomorrow; nothing is sent or decided.\n"
+            "The list is read from the HR site on every refresh, so days you fix on the site disappear by themselves.\n"
+            "Skipped days can be restored in Settings."
+        )
+        ttk.Label(frame, text=help_text, foreground="#555", justify="left", wraplength=640).pack(anchor="w", pady=(8, 0))
+
+    def _build_leave(self):
+        frame = ttk.Frame(self.tabs, padding=8)
+        self.tabs.add(frame, text="Leave")
+        top = ttk.Frame(frame)
+        top.pack(fill="x")
+        today = date.today()
+        self.l_from = tk.StringVar(value=(today - timedelta(days=90)).isoformat())
+        self.l_to = tk.StringVar(value=today.isoformat())
+        ttk.Label(top, text="From").pack(side="left")
+        ttk.Entry(top, textvariable=self.l_from, width=11).pack(side="left", padx=(4, 10))
+        ttk.Label(top, text="To").pack(side="left")
+        ttk.Entry(top, textvariable=self.l_to, width=11).pack(side="left", padx=(4, 10))
+        ttk.Button(top, text="Search", command=self._leave_search).pack(side="left")
+        quick = ttk.Frame(frame)
+        quick.pack(fill="x", pady=(6, 6))
+        ttk.Label(quick, text="Quick:").pack(side="left")
+        for text, kind in (("This month", "month"), ("Last 3 months", "3m"), ("This year", "year"), ("Last year", "lastyear")):
+            ttk.Button(quick, text=text, command=lambda k=kind: self._leave_quick(k)).pack(side="left", padx=(6, 0))
+        self.v_leave = tk.StringVar(value="Dates use YYYY-MM-DD.")
+        ttk.Label(frame, textvariable=self.v_leave).pack(anchor="w", pady=(0, 4))
+        cols = ("type", "period", "length", "reason")
+        self.leave_tree = ttk.Treeview(frame, columns=cols, show="headings", height=12)
+        for col, head, width in (("type", "Leave type", 160), ("period", "Period", 270), ("length", "Length", 90), ("reason", "Reason / remarks", 160)):
+            self.leave_tree.heading(col, text=head)
+            self.leave_tree.column(col, width=width, anchor="w")
+        scroll = ttk.Scrollbar(frame, command=self.leave_tree.yview)
+        self.leave_tree.configure(yscrollcommand=scroll.set)
+        scroll.pack(side="right", fill="y")
+        self.leave_tree.pack(fill="both", expand=True)
+
+    def _leave_quick(self, kind: str):
+        today = date.today()
+        if kind == "month":
+            start, end = today.replace(day=1), today
+        elif kind == "3m":
+            start, end = today - timedelta(days=90), today
+        elif kind == "year":
+            start, end = date(today.year, 1, 1), today
+        else:
+            start, end = date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)
+        self.l_from.set(start.isoformat())
+        self.l_to.set(end.isoformat())
+        self._leave_search()
+
+    def _leave_search(self):
+        try:
+            start, end = date.fromisoformat(self.l_from.get().strip()), date.fromisoformat(self.l_to.get().strip())
+        except ValueError:
+            messagebox.showerror("Leave", "Use dates like 2026-01-31.", parent=self)
+            return
+        if end < start:
+            messagebox.showerror("Leave", "'To' is before 'From'.", parent=self)
+            return
+        if not self.app.engine.client:
+            self.v_leave.set("Sign in first.")
+            return
+        self.v_leave.set("Loading...")
+
+        def work():
+            try:
+                items = self.app.engine.leave_records(start, end)
+                self.app.post(self._leave_show, items, start, end)
+            except HRError as exc:
+                self.app.post(self.v_leave.set, f"Could not load: {exc}")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _leave_show(self, items, start: date, end: date):
+        self.leave_tree.delete(*self.leave_tree.get_children())
+        for it in items:
+            note = " / ".join(x for x in (it.reason, it.remarks) if x)
+            self.leave_tree.insert("", "end", values=(it.leave_type, it.period, it.length, note))
+        self.v_leave.set(f"{len(items)} record(s) from {start} to {end}." if items else f"No leave from {start} to {end}.")
 
     def _build_log(self):
         frame = ttk.Frame(self.tabs, padding=8)
@@ -234,25 +322,51 @@ class StatusWindow(tk.Toplevel):
         self.log_text.pack(fill="both", expand=True)
 
     def _build_settings(self):
-        frame = ttk.Frame(self.tabs, padding=14)
+        frame = ttk.Frame(self.tabs, padding=10)
         self.tabs.add(frame, text="Settings")
+        self._settings_loaded_for = None
         self.s_in, self.s_out = tk.StringVar(), tk.StringVar()
         self.s_reason = tk.StringVar()
         self.s_notify = tk.BooleanVar()
         self.s_auto = tk.BooleanVar(value=autostart.enabled())
-        rows = (("Punch in at", self.s_in), ("Punch out at", self.s_out), ("Correction reason", self.s_reason))
-        for row, (label, var) in enumerate(rows):
-            ttk.Label(frame, text=label).grid(row=row, column=0, sticky="w", pady=5)
-            ttk.Entry(frame, textvariable=var, width=18).grid(row=row, column=1, sticky="w", padx=10)
-        ttk.Checkbutton(frame, text="Show notifications for problems and missed days", variable=self.s_notify).grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=5
-        )
+
+        # 1. when to punch
+        box = ttk.LabelFrame(frame, text="Punch schedule", padding=10)
+        box.pack(fill="x", pady=(0, 8))
+        ttk.Label(box, text="Punch in at").grid(row=0, column=0, sticky="w", pady=3)
+        ttk.Entry(box, textvariable=self.s_in, width=8).grid(row=0, column=1, sticky="w", padx=8)
+        ttk.Label(box, text="Punch out at").grid(row=0, column=2, sticky="w", padx=(20, 0))
+        ttk.Entry(box, textvariable=self.s_out, width=8).grid(row=0, column=3, sticky="w", padx=8)
+        ttk.Button(box, text="Save schedule", command=self._save_schedule).grid(row=0, column=4, padx=(20, 0))
+        ttk.Label(box, text="24-hour format, for example 09:00 and 18:00. The site only accepts punches from 09:00 to 18:00.",
+                  foreground="#555").grid(row=1, column=0, columnspan=5, sticky="w", pady=(4, 0))
+
+        # 2. the correction form
+        box = ttk.LabelFrame(frame, text="Correction form", padding=10)
+        box.pack(fill="x", pady=(0, 8))
+        ttk.Label(box, text="Reason text").grid(row=0, column=0, sticky="w")
+        ttk.Entry(box, textvariable=self.s_reason, width=24).grid(row=0, column=1, sticky="w", padx=8)
+        ttk.Button(box, text="Save reason", command=self._save_reason).grid(row=0, column=2, padx=(12, 0))
+
+        # 3. notifications and startup (applied at once)
+        box = ttk.LabelFrame(frame, text="Notifications and startup", padding=10)
+        box.pack(fill="x", pady=(0, 8))
+        ttk.Checkbutton(box, text="Show a notification for problems and new missed days",
+                        variable=self.s_notify, command=self._toggle_notify).pack(anchor="w")
         if autostart.supported():
-            ttk.Checkbutton(frame, text="Start with Windows (hidden in the tray)", variable=self.s_auto).grid(
-                row=4, column=0, columnspan=2, sticky="w", pady=5
-            )
-        ttk.Button(frame, text="Save settings", command=self._save_settings).grid(row=5, column=0, sticky="w", pady=14)
-        self._settings_loaded_for = None
+            ttk.Checkbutton(box, text="Start with Windows (hidden in the tray)",
+                            variable=self.s_auto, command=self._toggle_autostart).pack(anchor="w", pady=(4, 0))
+
+        # 4. skipped days
+        box = ttk.LabelFrame(frame, text="Skipped days (no punch, not listed as missed)", padding=10)
+        box.pack(fill="both", expand=True)
+        self.skip_tree = ttk.Treeview(box, columns=("day", "note"), show="headings", selectmode="extended", height=4)
+        self.skip_tree.heading("day", text="Date")
+        self.skip_tree.heading("note", text="Note")
+        self.skip_tree.column("day", width=110, anchor="w")
+        self.skip_tree.column("note", width=300, anchor="w")
+        self.skip_tree.pack(side="left", fill="both", expand=True)
+        ttk.Button(box, text="Restore selected", command=self._restore_skipped).pack(side="left", padx=(10, 0), anchor="n")
 
     # ----- actions
     def _selected_days(self) -> List[date]:
@@ -276,26 +390,54 @@ class StatusWindow(tk.Toplevel):
             return
         CorrectionDialog(self.app, items, self.app.send_corrections)
 
-    def _save_settings(self):
+    def _need_user(self):
         st = self.app.engine.state
         if not st:
             messagebox.showinfo("Settings", "Sign in first.", parent=self)
+        return st
+
+    def _save_schedule(self):
+        st = self._need_user()
+        if not st:
             return
         for value in (self.s_in.get(), self.s_out.get()):
             if not valid_time(value):
                 messagebox.showerror("Settings", "Times must look like 09:00", parent=self)
                 return
+        if self.s_in.get().strip().zfill(5) >= self.s_out.get().strip().zfill(5):
+            messagebox.showerror("Settings", "Punch in must be earlier than punch out.", parent=self)
+            return
         st.set("punch_in", self.s_in.get().strip().zfill(5))
         st.set("punch_out", self.s_out.get().strip().zfill(5))
-        st.set("reason", self.s_reason.get().strip() or "忘刷卡")
-        st.set("notify", bool(self.s_notify.get()))
-        if autostart.supported():
-            try:
-                autostart.set_enabled(bool(self.s_auto.get()))
-            except OSError as exc:
-                messagebox.showerror("Settings", f"Could not change the startup setting: {exc}", parent=self)
-        self.app.engine.scan()
-        messagebox.showinfo("Settings", "Saved.", parent=self)
+        self.app.rescan()
+        messagebox.showinfo("Settings", "Schedule saved.", parent=self)
+
+    def _save_reason(self):
+        st = self._need_user()
+        if st:
+            st.set("reason", self.s_reason.get().strip() or "忘刷卡")
+            messagebox.showinfo("Settings", "Reason saved.", parent=self)
+
+    def _toggle_notify(self):
+        st = self.app.engine.state
+        if st:
+            st.set("notify", bool(self.s_notify.get()))
+        else:
+            self.s_notify.set(False)
+
+    def _toggle_autostart(self):
+        try:
+            autostart.set_enabled(bool(self.s_auto.get()))
+        except OSError as exc:
+            self.s_auto.set(autostart.enabled())
+            messagebox.showerror("Settings", f"Could not change the startup setting: {exc}", parent=self)
+
+    def _restore_skipped(self):
+        days = [date.fromisoformat(i) for i in self.skip_tree.selection()]
+        if not days:
+            messagebox.showinfo("Settings", "Select one or more skipped days first.", parent=self)
+            return
+        self.app.engine.unskip_days(days)
 
     # ----- refresh
     def refresh(self):
@@ -336,8 +478,20 @@ class StatusWindow(tk.Toplevel):
             self.s_reason.set(st.get("reason"))
             self.s_notify.set(bool(st.get("notify")))
 
+        # skipped days list
+        skipped = dict(eng.skipped_days())
+        if set(self.skip_tree.get_children()) != set(skipped):
+            self.skip_tree.delete(*self.skip_tree.get_children())
+            for day in sorted(skipped):
+                self.skip_tree.insert("", "end", iid=day, values=(day, skipped[day]))
+
+        # leave tab: load once per user the first time it is shown
+        if self._current_tab() == "Leave" and eng.client and st and self._leave_loaded_for != st.username:
+            self._leave_loaded_for = st.username
+            self._leave_search()
+
         # log (only when its tab is shown)
-        if self.tabs.index(self.tabs.select()) == 2:
+        if self._current_tab() == "Log":
             text = st.tail(300) if st else ""
             self.log_text.configure(state="normal")
             self.log_text.delete("1.0", "end")

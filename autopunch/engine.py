@@ -338,6 +338,30 @@ class Engine:
         if self.state:
             self.skip_days([date.today()], "skipped today")
 
+    def unskip_days(self, days: List[date]) -> None:
+        """Undo 'skip' / 'already handled': the days are punched / listed again."""
+        for day in days:
+            self.state.unskip(day)
+            self._log(f"Restored {day} (no longer skipped)")
+        self._scan_soon()
+        threading.Thread(target=self.scan, daemon=True).start()
+        self._on_change()
+
+    def skipped_days(self) -> List[Tuple[str, str]]:
+        if not self.state:
+            return []
+        return sorted(self.state.get("skips").items())
+
+    def leave_records(self, start: date, end: date):
+        if not self.client:
+            raise HRError("Sign in first")
+        try:
+            with self._lock:
+                return self.client.leave_records(start, end)
+        except (LoginError, SessionExpired):
+            self._auth_failed()
+            raise
+
     def set_paused(self, paused: bool) -> None:
         if self.state:
             self.state.set("paused", paused)
