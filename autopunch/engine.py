@@ -11,6 +11,7 @@ from .store import Accounts, UserState
 TICK_SECONDS = 10
 SCAN_DAYS_BACK = 14  # the missed-day list covers two weeks; older days are neither listed nor stored
 RETRY_SCAN_SECONDS = 10 * 60  # after a failed scan (for example offline)
+CORRECTION_REASON = "忘刷卡"  # the one reason the site offers for a missed punch
 DEFAULT_PAGE_DAYS = 45  # the site's attendance page shows about two months by default; longer needs a date search
 SKIP_KEEP_DAYS = 400  # skip decisions are tiny, keep them about a year so long manual scans stay correct
 OUT_GRACE = timedelta(minutes=5)  # keep trying the 18:00 punch for a few minutes
@@ -391,7 +392,7 @@ class Engine:
     def submit_corrections(self, items: List[Tuple[date, Optional[str], Optional[str]]]):
         """items: (day, 'HH:MM' or None for in, 'HH:MM' or None for out). Returns [(day, ok, message)]."""
         results = []
-        reason = self.state.get("reason") or "忘刷卡"
+        reason = CORRECTION_REASON
         for day, t_in, t_out in items:
             try:
                 with self._lock:

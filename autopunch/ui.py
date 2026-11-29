@@ -338,7 +338,6 @@ class StatusWindow(tk.Toplevel):
         self.tabs.add(frame, text="Settings")
         self._settings_loaded_for = None
         self.s_in, self.s_out = tk.StringVar(), tk.StringVar()
-        self.s_reason = tk.StringVar()
         self.s_notify = tk.BooleanVar()
         self.s_auto = tk.BooleanVar(value=autostart.enabled())
 
@@ -353,14 +352,7 @@ class StatusWindow(tk.Toplevel):
         ttk.Label(box, text="24-hour format, for example 09:00 and 18:00. The site only accepts punches from 09:00 to 18:00.",
                   foreground="#555").grid(row=1, column=0, columnspan=5, sticky="w", pady=(4, 0))
 
-        # 2. the correction form
-        box = ttk.LabelFrame(frame, text="Correction form", padding=10)
-        box.pack(fill="x", pady=(0, 8))
-        ttk.Label(box, text="Reason text").grid(row=0, column=0, sticky="w")
-        ttk.Entry(box, textvariable=self.s_reason, width=24).grid(row=0, column=1, sticky="w", padx=8)
-        ttk.Button(box, text="Save reason", command=self._save_reason).grid(row=0, column=2, padx=(12, 0))
-
-        # 3. notifications and startup (applied at once)
+        # 2. notifications and startup (applied at once)
         box = ttk.LabelFrame(frame, text="Notifications and startup", padding=10)
         box.pack(fill="x", pady=(0, 8))
         ttk.Checkbutton(box, text="Show a notification for problems and new missed days",
@@ -369,7 +361,7 @@ class StatusWindow(tk.Toplevel):
             ttk.Checkbutton(box, text="Start with Windows (hidden in the tray)",
                             variable=self.s_auto, command=self._toggle_autostart).pack(anchor="w", pady=(4, 0))
 
-        # 4. skipped days
+        # 3. skipped days
         box = ttk.LabelFrame(frame, text="Skipped days (no punch, not listed as missed)", padding=10)
         box.pack(fill="both", expand=True)
         self.skip_tree = ttk.Treeview(box, columns=("day", "note"), show="headings", selectmode="extended", height=4)
@@ -424,12 +416,6 @@ class StatusWindow(tk.Toplevel):
         st.set("punch_out", self.s_out.get().strip().zfill(5))
         self.app.rescan()
         messagebox.showinfo("Settings", "Schedule saved.", parent=self)
-
-    def _save_reason(self):
-        st = self._need_user()
-        if st:
-            st.set("reason", self.s_reason.get().strip() or "忘刷卡")
-            messagebox.showinfo("Settings", "Reason saved.", parent=self)
 
     def _toggle_notify(self):
         st = self.app.engine.state
@@ -489,7 +475,6 @@ class StatusWindow(tk.Toplevel):
             self._settings_loaded_for = st.username
             self.s_in.set(st.get("punch_in"))
             self.s_out.set(st.get("punch_out"))
-            self.s_reason.set(st.get("reason"))
             self.s_notify.set(bool(st.get("notify")))
 
         # skipped days list

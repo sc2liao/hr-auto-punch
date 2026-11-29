@@ -9,6 +9,7 @@ Everything here mirrors what the website's own pages do in the browser:
 """
 import html
 import http.cookiejar
+import os
 import re
 import urllib.error
 import urllib.parse
@@ -17,6 +18,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from html.parser import HTMLParser
 from typing import Dict, List, Optional, Tuple
+
+from . import paths
 
 BASE = "https://femascloud.com/cohu"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HRAutoPunch/0.1"
@@ -109,12 +112,39 @@ class _FormParser(HTMLParser):
 
 
 def parse_forms(page: str) -> List[dict]:
-    parser = _FormParser()
-    try:
-        parser.feed(page)
-    except Exception:  # broken markup should not stop us, we use what we got
-        pass
-    return parser.forms
+    """All forms on a page. Each <form> is cut out and parsed on its own, so odd markup elsewhere on the page
+    (which can make html.parser stop early) cannot hide a form."""
+    page = re.sub(r"<!--[\s\S]*?-->", "", page)
+    page = re.sub(r"<script\b[\s\S]*?</script\s*>", "", page, flags=re.I)
+    page = re.sub(r"<style\b[\s\S]*?</style\s*>", "", page, flags=re.I)
+    forms: List[dict] = []
+    for m in re.finditer(r"<form\b", page, re.I):
+        start = m.start()
+        close = re.search(r"</form\s*>", page[start:], re.I)
+        nxt = re.search(r"<form\b", page[start + 5:], re.I)
+        end = start + close.end() if close else len(page)
+        if nxt and (not close or start + 5 + nxt.start() < start + close.start()):
+            end = start + 5 + nxt.start()  # a form that is never closed ends where the next one begins
+        parser = _FormParser()
+        try:
+            parser.feed(page[start:end])
+            parser.close()
+        except Exception:  # keep whatever was read before the problem
+            pass
+        forms.extend(parser.forms)
+    return forms
+
+
+def find_form(forms: List[dict], field_part: str, action_re: str = "") -> Optional[dict]:
+    """The form that has a field whose name contains field_part (more reliable than the action text)."""
+    for f in forms:
+        if any(field_part in (i.get("name") or "") for i in f["inputs"]):
+            return f
+    if action_re:
+        for f in forms:
+            if re.search(action_re, f["action"], re.I):
+                return f
+    return None
 
 
 def build_payload(form: dict, overrides: Dict[str, str], submit: Optional[Tuple[str, str]] = None):
@@ -215,6 +245,22 @@ class HRClient:
             raise HRError(f"Network error: {exc}") from exc
 
     @staticmethod
+    def _not_found(what: str, label: str, body: str, forms: List[dict]) -> HRError:
+        """Explain a missing form and save the page to data/debug so the layout can be checked."""
+        saved = ""
+        try:
+            folder = os.path.join(paths.data_dir(), "debug")
+            os.makedirs(folder, exist_ok=True)
+            target = os.path.join(folder, f"{label}.html")
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(body)
+            saved = f" The page was saved to {target}"
+        except OSError:
+            pass
+        seen = ", ".join(f"{f['action'] or '(no action)'} [{len(f['inputs'])} fields]" for f in forms) or "none"
+        return HRError(f"The {what} was not found. Forms seen on the page: {seen}.{saved}")
+
+    @staticmethod
     def _is_login_page(url: str, body: str) -> bool:
         return "accounts/login" in url.lower() or "data[Account][passwd]" in body
 
@@ -313,15 +359,16 @@ class HRClient:
         With dates: the same search the page's own date selectors do."""
         body = self._fetch("/AttRecords/personal")
         if start and end:
-            forms = [f for f in parse_forms(body) if re.search(r"/att_records/?$", f["action"], re.I)]
-            if not forms:
-                raise HRError("The attendance search form was not found (the page layout may have changed)")
+            all_forms = parse_forms(body)
+            form = find_form(all_forms, "[AttRecord][started]", r"/att_records/?$")
+            if form is None:
+                raise self._not_found("attendance search form", "attendance_page", body, all_forms)
             overrides = {}
             for prefix, day in (("started", start), ("ended", end)):
                 overrides[f"data[AttRecord][{prefix}][year]"] = str(day.year)
                 overrides[f"data[AttRecord][{prefix}][month]"] = f"{day.month:02d}"
                 overrides[f"data[AttRecord][{prefix}][day]"] = f"{day.day:02d}"
-            body = self._fetch(forms[0]["action"], build_payload(forms[0], overrides))
+            body = self._fetch(form["action"], build_payload(form, overrides))
         table = re.search(r'<table[^>]*id="data_list"[\s\S]*?</table>', body)
         chunk = table.group(0) if table else body
         records: Dict[date, DayRecord] = {}
@@ -360,10 +407,10 @@ class HRClient:
     def leave_records(self, start: date, end: date) -> List[LeaveItem]:
         """The same list as the site's 'Leave records' page, for any period."""
         page = self._fetch("/LeaveRecords/personal")
-        forms = [f for f in parse_forms(page) if re.search(r"/leave_records/?$", f["action"], re.I)]
-        if not forms:
-            raise HRError("The leave search form was not found (the page layout may have changed)")
-        form = forms[0]
+        all_forms = parse_forms(page)
+        form = find_form(all_forms, "[LeaveRecord][start_date]", r"/leave_records/?$")
+        if form is None:
+            raise self._not_found("leave search form", "leave_page", page, all_forms)
         overrides = {}
         for prefix, day in (("start_date", start), ("end_date", end)):
             overrides[f"data[LeaveRecord][{prefix}][year]"] = str(day.year)
@@ -466,10 +513,10 @@ class HRClient:
         Raises HRError when something unexpected happens (the caller then offers to open the form in a browser).
         """
         page = self._fetch(self.correction_url(day))
-        forms = [f for f in parse_forms(page) if "form_attapply_apply" in f["action"]]
-        if not forms:
-            raise HRError("The correction form was not found on the page")
-        form = forms[0]
+        all_forms = parse_forms(page)
+        form = find_form(all_forms, "[AttapplyRecord][reason]", "form_attapply_apply")
+        if form is None:
+            raise self._not_found("correction form", "correction_page", page, all_forms)
         overrides = {
             "data[AttapplyRecord][reason]": reason,
             "data[AttapplyRecord][date]": day.isoformat(),

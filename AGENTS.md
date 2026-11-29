@@ -86,7 +86,8 @@ project was written: missed-day scan, skip rules, no double punch, one notificat
   `data[ClockRecord][period]`, `data[ClockRecord][clock_type]` (`S` = in, `E` = out), empty latitude/longitude.
   shift/period/type come from `input.clock_enabled[data-shift|data-period|data-type]` on `/cohu/Users/main`.
   No location check was seen. The site only accepts punches between 09:00 and 18:00.
-- Attendance table: `GET /cohu/AttRecords/personal`, table `#data_list`. The first cell has
+- Attendance table: `GET /cohu/AttRecords/personal`, table `#data_list` (about two months by default; a longer range
+  is a search form posting to `/cohu/att_records` with `data[AttRecord][started|ended][year|month|day]`, **unverified live**). The first cell has
   `title="YYYY-MM-DD"`. Cells: 0 date, 1 shift, 2 status, 3 punch-in, 4 punch-out, 5 leave/trip/correction text,
   6 overtime, 7 irregular text. Weekends still show shift "正常班", so workdays come from the calendar.
   A pending correction shows `Attendance Correction(09:00,18:00)-Apply` in cell 5.

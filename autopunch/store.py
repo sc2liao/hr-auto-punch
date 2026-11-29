@@ -97,7 +97,6 @@ class Accounts:
 DEFAULTS = {
     "punch_in": "09:00",
     "punch_out": "18:00",
-    "reason": "忘刷卡",
     "notify": True,
     "paused": False,
     "skips": {},  # "YYYY-MM-DD" -> note (no punch needed: company event, already handled, ...)
