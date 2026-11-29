@@ -14,9 +14,14 @@ send the "Punch record amendment" form for days you missed.
 - **Workdays** come from the site's own calendar (rest days, public holidays, make-up days). Saturday and
   Sunday are never punched unless the site marks a make-up workday. If the calendar cannot be read, it
   falls back to Monday-Friday.
-- **Missed days:** it scans the last 31 days for workdays with no punch, no leave and no correction form.
-  For each day you choose: *Send correction*, *Skip (no punch needed)*, *Already handled*, or
-  *Remind me tomorrow*. Nothing is sent until you confirm the times.
+- **Missed days:** it checks the last two weeks for workdays with no punch, no leave and no correction form. The check runs when
+  you sign in, once a day, once after the 18:00 punch window, and when you press Refresh. The list is never saved:
+  it is rebuilt from the HR site each time, so only your skip decisions are stored (and old ones are dropped).
+  For each day you choose: *Send correction*, *Skip (no punch needed)*, or *Already handled*. Nothing is sent until you confirm the times.
+- **Leave tab:** shows your leave records for any period (type dates or use the quick buttons), read from the
+  site's *Leave records* page.
+- **Settings** are split into sections: punch schedule, correction form, notifications and startup, and the list of
+  skipped days (where *Skip* / *Already handled* can be undone with *Restore*).
 - **Quiet:** a successful punch shows nothing. You get one notification when something needs you
   (sign-in failed, punching keeps failing, new missed days). The tray icon shows a red dot while days wait.
 - **Several users:** sign in with your own HR account. *Switch user* changes who is active; each user has

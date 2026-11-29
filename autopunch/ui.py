@@ -226,15 +226,13 @@ class StatusWindow(tk.Toplevel):
         ttk.Button(bar, text="Send correction...", command=self._send).pack(side="left", padx=6)
         ttk.Button(bar, text="Skip (no punch needed)", command=lambda: self._decide("skip", "no punch needed")).pack(side="left")
         ttk.Button(bar, text="Already handled", command=lambda: self._decide("skip", "already handled")).pack(side="left", padx=6)
-        ttk.Button(bar, text="Remind me tomorrow", command=lambda: self._decide("snooze")).pack(side="left")
         ttk.Button(bar, text="Refresh", command=self.app.rescan).pack(side="right")
         help_text = (
             "Send correction: fills the HR 'Punch record amendment' form (you confirm the times first).\n"
             "Skip: no punch needed that day (company event, etc.); the day is never punched or listed again.\n"
             "Already handled: you dealt with it outside the site; same effect as Skip, only the note differs.\n"
-            "Remind me tomorrow: just hides the day until tomorrow; nothing is sent or decided.\n"
-            "The list is read from the HR site on every refresh, so days you fix on the site disappear by themselves.\n"
-            "Skipped days can be restored in Settings."
+            "The last two weeks are checked on the HR site once a day (and when you press Refresh), so days you fix on\n"
+            "the site disappear by themselves. Skipped days can be restored in Settings."
         )
         ttk.Label(frame, text=help_text, foreground="#555", justify="left", wraplength=640).pack(anchor="w", pady=(8, 0))
 
@@ -377,10 +375,7 @@ class StatusWindow(tk.Toplevel):
         if not days:
             messagebox.showinfo("Missed days", "Select one or more days first.", parent=self)
             return
-        if kind == "skip":
-            self.app.engine.skip_days(days, note)
-        else:
-            self.app.engine.snooze_days(days)
+        self.app.engine.skip_days(days, note)
 
     def _send(self):
         days = set(self._selected_days())

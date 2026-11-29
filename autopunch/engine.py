@@ -9,8 +9,8 @@ from .hrclient import HRClient, HRError, LoginError, SessionExpired
 from .store import Accounts, UserState
 
 TICK_SECONDS = 10
-SCAN_EVERY_SECONDS = 30 * 60
-SCAN_DAYS_BACK = 31
+SCAN_DAYS_BACK = 14  # the missed-day list covers two weeks; older days are neither listed nor stored
+RETRY_SCAN_SECONDS = 10 * 60  # after a failed scan (for example offline)
 OUT_GRACE = timedelta(minutes=5)  # keep trying the 18:00 punch for a few minutes
 
 
@@ -58,7 +58,11 @@ class Engine:
         self._lock = threading.RLock()
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
-        self._next_scan = 0.0
+        # when to read the HR site and rebuild the missed-day list (it is never saved, only rebuilt)
+        self._force_scan = True
+        self._last_scan_date: Optional[date] = None
+        self._after_out_scan: Optional[date] = None
+        self._retry_after = 0.0
         self._fail = {}  # (iso day, kind) -> (count, next_try_epoch)
 
     # ------------------------------------------------------------------ lifecycle
@@ -115,7 +119,7 @@ class Engine:
             self.state = UserState(username)
             self.needs_login = False
             self._fail.clear()
-            self._next_scan = 0.0
+            self._force_scan = True
         self._log(f"Signed in as {username}")
         self._set("ok", "Signed in")
         threading.Thread(target=self.scan, daemon=True).start()
@@ -167,7 +171,7 @@ class Engine:
             self._set("paused", "Paused")
             return
         now = datetime.now()
-        if time.time() >= self._next_scan:
+        if self._scan_due(now):
             self.scan()
         self._auto_punch(now)
         self._refresh_next(now)
@@ -260,13 +264,30 @@ class Engine:
 
     # ------------------------------------------------------------------ scan for missed days
     def _scan_soon(self) -> None:
-        self._next_scan = 0.0
+        self._force_scan = True
+
+    def _cutoff(self) -> dtime:
+        """Time after which today's punch-out chance is over (punch-out time + grace)."""
+        _, t_out = self._times()
+        return (datetime.combine(date.today(), t_out) + OUT_GRACE).time()
+
+    def _scan_due(self, now: datetime) -> bool:
+        """Scan at sign-in, once per day, once after the day's punching is over, and on request."""
+        if time.time() < self._retry_after:
+            return False
+        if self._force_scan or self._last_scan_date != now.date():
+            return True
+        return now.time() >= self._cutoff() and self._after_out_scan != now.date()
 
     def scan(self) -> List[MissedDay]:
         if not self.client or not self.state:
             return []
         st = self.state
-        self._next_scan = time.time() + SCAN_EVERY_SECONDS
+        started = datetime.now()
+        self._force_scan = False
+        self._last_scan_date = started.date()
+        if started.time() >= self._cutoff():
+            self._after_out_scan = started.date()
         try:
             with self._lock:
                 recs = self.client.attendance()
@@ -283,7 +304,7 @@ class Engine:
                         continue
                     if day == today and now.time() < cutoff:
                         continue
-                    if st.is_skipped(day) or st.snoozed(day, today):
+                    if st.is_skipped(day):
                         continue
                     if day in pending or rec.pending_correction or rec.has_leave:
                         continue
@@ -297,7 +318,11 @@ class Engine:
             return []
         except HRError as exc:
             self._log(f"Scan failed: {exc}", "WARN")
+            self._last_scan_date = None  # not scanned today yet: try again soon
+            self._retry_after = time.time() + RETRY_SCAN_SECONDS
             return self.missed
+        self._retry_after = 0.0
+        st.prune(oldest)  # keep the saved data small: nothing older than the look-back window matters
         self.missed = missed
         self._log(f"Scan: {len(missed)} day(s) need review")
         self._notify_missed_once()
@@ -324,14 +349,6 @@ class Engine:
             self._log(f"Skipped {day} ({note})")
         self.missed = [m for m in self.missed if m.day not in days]
         self._scan_soon()
-        self._on_change()
-
-    def snooze_days(self, days: List[date]) -> None:
-        tomorrow = date.today() + timedelta(days=1)
-        for day in days:
-            self.state.snooze(day, tomorrow)
-            self._log(f"Reminder postponed for {day}")
-        self.missed = [m for m in self.missed if m.day not in days]
         self._on_change()
 
     def skip_today(self) -> None:

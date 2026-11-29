@@ -101,7 +101,6 @@ DEFAULTS = {
     "notify": True,
     "paused": False,
     "skips": {},  # "YYYY-MM-DD" -> note (no punch needed: company event, already handled, ...)
-    "snooze": {},  # "YYYY-MM-DD" -> "YYYY-MM-DD" (hide from the missed list until that day)
     "done": {},  # "YYYY-MM-DD" -> {"in": "HH:MM:SS", "out": "HH:MM:SS"} what this program sent
     "notified_sig": "",
     "fail_notified": "",
@@ -116,7 +115,8 @@ class UserState:
         self._log_path = os.path.join(self._dir, "log.txt")
         data = _read_json(self._path, {})
         self.data = {**DEFAULTS, **data}
-        for key in ("skips", "snooze", "done"):
+        self.data.pop("snooze", None)  # removed feature; drop it from older files
+        for key in ("skips", "done"):
             if not isinstance(self.data.get(key), dict):
                 self.data[key] = {}
 
@@ -133,14 +133,13 @@ class UserState:
             self.data[key] = value
             self.save()
 
-    # ----- skip / snooze / done helpers
+    # ----- skip / done helpers
     def is_skipped(self, day: date) -> bool:
         return day.isoformat() in self.data["skips"]
 
     def skip(self, day: date, note: str = "") -> None:
         with _lock:
             self.data["skips"][day.isoformat()] = note
-            self.data["snooze"].pop(day.isoformat(), None)
             self.save()
 
     def unskip(self, day: date) -> None:
@@ -148,22 +147,22 @@ class UserState:
             self.data["skips"].pop(day.isoformat(), None)
             self.save()
 
-    def snoozed(self, day: date, today: date) -> bool:
-        until = self.data["snooze"].get(day.isoformat())
-        return bool(until and today.isoformat() < until)
-
-    def snooze(self, day: date, until: date) -> None:
+    def prune(self, keep_from: date) -> None:
+        """Forget decisions and punch markers for days older than keep_from (future skips are kept)."""
+        limit = keep_from.isoformat()
         with _lock:
-            self.data["snooze"][day.isoformat()] = until.isoformat()
-            self.save()
+            changed = False
+            for key in ("skips", "done"):
+                for day in [d for d in self.data[key] if d < limit]:
+                    del self.data[key][day]
+                    changed = True
+            if changed:
+                self.save()
 
     def mark_done(self, day: date, kind: str) -> None:
         with _lock:
             entry = self.data["done"].setdefault(day.isoformat(), {})
             entry[kind] = datetime.now().strftime("%H:%M:%S")
-            # keep the file small: only the last 60 days
-            for key in sorted(self.data["done"])[:-60]:
-                self.data["done"].pop(key, None)
             self.save()
 
     def done(self, day: date, kind: str) -> bool:
