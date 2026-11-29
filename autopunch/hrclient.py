@@ -24,6 +24,7 @@ from . import paths
 BASE = "https://femascloud.com/cohu"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) HRAutoPunch/0.1"
 TIMEOUT = 60
+LEAVE_PERIOD_RE = re.compile(r"\d{4}-\d{2}-\d{2}[^~]*~[^~]*\d{4}-\d{2}-\d{2}")
 
 
 class HRError(Exception):
@@ -448,8 +449,6 @@ class HRClient:
                 continue
             if not headers or len(cells) < 7:
                 continue
-            if not re.search(r"\d{4}-\d{2}-\d{2}", " ".join(cells)):
-                continue
 
             def col(names, default):
                 for i, h in enumerate(headers):
@@ -460,10 +459,16 @@ class HRClient:
             def at(i):
                 return cells[i] if 0 <= i < len(cells) else ""
 
+            leave_type = at(col(("Leave Type",), 3))
+            period = at(col(("Duration",), 5))
+            # a real leave row has a "start ~ end" period and a named type; other tables on the page
+            # (quotas, balances, pagers) can have dates too and must not be listed as leave
+            if not LEAVE_PERIOD_RE.search(period) or not leave_type or leave_type.isdigit():
+                continue
             items.append(
                 LeaveItem(
-                    leave_type=at(col(("Leave Type",), 3)),
-                    period=at(col(("Duration",), 5)),
+                    leave_type=leave_type,
+                    period=period,
                     length=at(col(("days",), 6)),
                     reason=at(col(("Reason",), 8)),
                     remarks=at(col(("Remarks",), 9)),
