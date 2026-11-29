@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+# per-user data: accounts, encrypted passwords, logs
+data/

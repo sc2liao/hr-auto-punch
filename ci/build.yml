@@ -1,0 +1,31 @@
+name: Build portable zip
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        shell: cmd
+        run: |
+          python -m pip install -r requirements.txt pyinstaller
+          pyinstaller --noconfirm --clean --windowed --name HRAutoPunch --hidden-import pystray._win32 main.py
+          copy /y README.md dist\HRAutoPunch\
+          powershell -NoProfile -Command "Compress-Archive -Path 'dist\HRAutoPunch\*' -DestinationPath 'dist\HRAutoPunch-portable.zip' -Force"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: HRAutoPunch-portable
+          path: dist/HRAutoPunch-portable.zip
+      - name: Attach to release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/HRAutoPunch-portable.zip

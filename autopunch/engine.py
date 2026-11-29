@@ -1,0 +1,397 @@
+"""Scheduler and decisions: when to punch, what to skip, which days are missing."""
+import threading
+import time
+from dataclasses import dataclass
+from datetime import date, datetime, time as dtime, timedelta
+from typing import Callable, List, Optional, Tuple
+
+from .hrclient import HRClient, HRError, LoginError, SessionExpired
+from .store import Accounts, UserState
+
+TICK_SECONDS = 10
+SCAN_EVERY_SECONDS = 30 * 60
+SCAN_DAYS_BACK = 31
+OUT_GRACE = timedelta(minutes=5)  # keep trying the 18:00 punch for a few minutes
+
+
+@dataclass
+class MissedDay:
+    day: date
+    miss_in: bool
+    miss_out: bool
+    note: str = ""
+
+    @property
+    def what(self) -> str:
+        if self.miss_in and self.miss_out:
+            return "in + out"
+        return "in" if self.miss_in else "out"
+
+
+def _parse_hhmm(text: str, fallback: str) -> dtime:
+    try:
+        hh, mm = text.split(":")
+        return dtime(int(hh), int(mm))
+    except (ValueError, AttributeError):
+        hh, mm = fallback.split(":")
+        return dtime(int(hh), int(mm))
+
+
+class Engine:
+    """Runs in the background. The UI only reads `status` / `missed` and calls the action methods."""
+
+    def __init__(
+        self,
+        accounts: Accounts,
+        on_event: Callable[[str, str], None],
+        on_change: Callable[[], None],
+    ):
+        self.accounts = accounts
+        self._on_event = on_event  # (title, message): a notification that needs the user's attention
+        self._on_change = on_change
+        self.client: Optional[HRClient] = None
+        self.state: Optional[UserState] = None
+        self.username = ""
+        self.needs_login = False
+        self.status = {"level": "idle", "text": "Signed out", "last": "", "next": ""}
+        self.missed: List[MissedDay] = []
+        self._lock = threading.RLock()
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._next_scan = 0.0
+        self._fail = {}  # (iso day, kind) -> (count, next_try_epoch)
+
+    # ------------------------------------------------------------------ lifecycle
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._loop, name="engine", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+
+    def _loop(self) -> None:
+        while not self._stop.is_set():
+            try:
+                self._tick()
+            except Exception as exc:  # never let the thread die
+                self._log(f"Unexpected error: {exc!r}", "ERROR")
+            self._stop.wait(TICK_SECONDS)
+
+    # ------------------------------------------------------------------ small helpers
+    def _log(self, message: str, level: str = "INFO") -> None:
+        if self.state:
+            self.state.log(message, level)
+
+    def _set(self, level: str, text: str) -> None:
+        self.status["level"] = level
+        self.status["text"] = text
+        self._on_change()
+
+    def _last(self, text: str) -> None:
+        self.status["last"] = f"{datetime.now():%m-%d %H:%M}  {text}"
+
+    def _times(self) -> Tuple[dtime, dtime]:
+        return (
+            _parse_hhmm(self.state.get("punch_in"), "09:00"),
+            _parse_hhmm(self.state.get("punch_out"), "18:00"),
+        )
+
+    def _auth_failed(self) -> None:
+        self.client = None
+        self.needs_login = True
+        self._log("Login failed or session could not be renewed", "ERROR")
+        self._set("error", "Sign-in needed")
+        if self.state and self.state.get("notify"):
+            self._on_event("HR Auto Punch", "Sign-in failed. Open the status window and sign in again.")
+
+    # ------------------------------------------------------------------ sign in / out
+    def sign_in(self, username: str, password: str, remember: bool) -> None:
+        client = HRClient()
+        client.login(username, password)  # raises LoginError / HRError
+        self.accounts.save(username, password, remember)
+        with self._lock:
+            self.client = client
+            self.username = username
+            self.state = UserState(username)
+            self.needs_login = False
+            self._fail.clear()
+            self._next_scan = 0.0
+        self._log(f"Signed in as {username}")
+        self._set("ok", "Signed in")
+        threading.Thread(target=self.scan, daemon=True).start()
+
+    def auto_sign_in(self) -> bool:
+        """Sign in the last user when a password is remembered. Returns True if a sign-in was started."""
+        name = self.accounts.last()
+        if not name:
+            return False
+        password = self.accounts.saved_password(name)
+        if not password:
+            return False
+
+        def work():
+            try:
+                self.sign_in(name, password, True)
+            except HRError as exc:
+                self.username = name
+                self.state = UserState(name)
+                self._log(f"Automatic sign-in failed: {exc}", "ERROR")
+                self.needs_login = True
+                self._set("error", "Sign-in needed")
+
+        threading.Thread(target=work, daemon=True).start()
+        return True
+
+    def sign_out(self, forget_password: bool) -> None:
+        with self._lock:
+            name = self.username
+            if self.client:
+                self.client.logout()
+            self.client = None
+            self.needs_login = False
+            self.missed = []
+            if forget_password and name:
+                self.accounts.forget_password(name)
+            self._log("Signed out")
+            self.state = None
+            self.username = ""
+        self.status.update({"level": "idle", "text": "Signed out", "next": ""})
+        self._on_change()
+
+    # ------------------------------------------------------------------ the tick
+    def _tick(self) -> None:
+        if not self.client or not self.state:
+            return
+        if self.state.get("paused"):
+            self.status["next"] = ""
+            self._set("paused", "Paused")
+            return
+        now = datetime.now()
+        if time.time() >= self._next_scan:
+            self.scan()
+        self._auto_punch(now)
+        self._refresh_next(now)
+
+    def _auto_punch(self, now: datetime) -> None:
+        st = self.state
+        today = now.date()
+        if st.is_skipped(today) or not self._site_workday(today):
+            return
+        t_in, t_out = self._times()
+        cur = now.time()
+        windows = (("in", t_in, t_out), ("out", t_out, (datetime.combine(today, t_out) + OUT_GRACE).time()))
+        for kind, start, end in windows:
+            if cur < start or cur >= end or st.done(today, kind):
+                continue
+            count, retry_at = self._fail.get((today.isoformat(), kind), (0, 0.0))
+            if time.time() < retry_at:
+                continue
+            self._do_punch(today, kind, manual=False)
+
+    def _site_workday(self, day: date) -> bool:
+        try:
+            return self.client.is_workday(day)
+        except SessionExpired:
+            self._auth_failed()
+            return False
+        except HRError:
+            return day.weekday() < 5
+
+    # ------------------------------------------------------------------ punching
+    def _do_punch(self, day: date, kind: str, manual: bool) -> str:
+        st = self.state
+        key = (day.isoformat(), kind)
+        try:
+            with self._lock:
+                recs = self.client.attendance()
+                rec = recs.get(day)
+                if rec and not manual:
+                    have = rec.clock_in if kind == "in" else rec.clock_out
+                    if have:
+                        st.mark_done(day, kind)
+                        msg = f"Punch {kind}: already recorded on the HR site ({have}), skipped"
+                        self._log(msg)
+                        self._last(msg)
+                        self._on_change()
+                        return msg
+                    if rec.has_leave:
+                        st.mark_done(day, kind)
+                        msg = f"Punch {kind}: leave/trip recorded for today, skipped"
+                        self._log(msg)
+                        self._last(msg)
+                        self._on_change()
+                        return msg
+                self.client.punch(kind)
+                time.sleep(2)
+                rec = self.client.attendance().get(day)
+            confirmed = rec and (rec.clock_in if kind == "in" else rec.clock_out)
+            if not confirmed:
+                raise HRError("Punch was sent but is not visible on the attendance page yet")
+            st.mark_done(day, kind)
+            self._fail.pop(key, None)
+            msg = f"Punched {kind} OK ({confirmed})"
+            self._log(msg)
+            self._last(msg)
+            self._set("ok", "Signed in")
+            self._scan_soon()
+            return msg
+        except (LoginError, SessionExpired):
+            self._auth_failed()
+            raise
+        except HRError as exc:
+            count = self._fail.get(key, (0, 0.0))[0] + 1
+            self._fail[key] = (count, time.time() + min(60 * count, 600))
+            msg = f"Punch {kind} failed (try {count}): {exc}"
+            self._log(msg, "WARN")
+            self._last(msg)
+            self._set("warn", f"Punch {kind} failed, will retry")
+            marker = f"{day.isoformat()}-{kind}"
+            if count >= 3 and st.get("fail_notified") != marker and st.get("notify"):
+                st.set("fail_notified", marker)
+                self._on_event("HR Auto Punch", f"Punch {kind} keeps failing. Open the status window for details.")
+            if manual:
+                raise
+            return msg
+
+    def punch_now(self, kind: str) -> str:
+        if not self.client or not self.state:
+            raise HRError("Sign in first")
+        return self._do_punch(date.today(), kind, manual=True)
+
+    # ------------------------------------------------------------------ scan for missed days
+    def _scan_soon(self) -> None:
+        self._next_scan = 0.0
+
+    def scan(self) -> List[MissedDay]:
+        if not self.client or not self.state:
+            return []
+        st = self.state
+        self._next_scan = time.time() + SCAN_EVERY_SECONDS
+        try:
+            with self._lock:
+                recs = self.client.attendance()
+                pending = self.client.pending_amendments()
+                now = datetime.now()
+                today = now.date()
+                _, t_out = self._times()
+                cutoff = (datetime.combine(today, t_out) + OUT_GRACE).time()
+                oldest = today - timedelta(days=SCAN_DAYS_BACK)
+                missed: List[MissedDay] = []
+                for day in sorted(recs):
+                    rec = recs[day]
+                    if day > today or day < oldest:
+                        continue
+                    if day == today and now.time() < cutoff:
+                        continue
+                    if st.is_skipped(day) or st.snoozed(day, today):
+                        continue
+                    if day in pending or rec.pending_correction or rec.has_leave:
+                        continue
+                    if not self.client.is_workday(day):
+                        continue
+                    miss_in, miss_out = not rec.clock_in, not rec.clock_out
+                    if miss_in or miss_out:
+                        missed.append(MissedDay(day, miss_in, miss_out, rec.irregular))
+        except (LoginError, SessionExpired):
+            self._auth_failed()
+            return []
+        except HRError as exc:
+            self._log(f"Scan failed: {exc}", "WARN")
+            return self.missed
+        self.missed = missed
+        self._log(f"Scan: {len(missed)} day(s) need review")
+        self._notify_missed_once()
+        self._on_change()
+        return missed
+
+    def _notify_missed_once(self) -> None:
+        st = self.state
+        signature = ",".join(f"{m.day}:{m.what}" for m in self.missed)
+        if not self.missed:
+            if st.get("notified_sig"):
+                st.set("notified_sig", "")
+            return
+        if signature != st.get("notified_sig"):
+            st.set("notified_sig", signature)
+            if st.get("notify"):
+                n = len(self.missed)
+                self._on_event("HR Auto Punch", f"{n} day{'s' if n != 1 else ''} with missing punches need review.")
+
+    # ------------------------------------------------------------------ user decisions
+    def skip_days(self, days: List[date], note: str = "no punch needed") -> None:
+        for day in days:
+            self.state.skip(day, note)
+            self._log(f"Skipped {day} ({note})")
+        self.missed = [m for m in self.missed if m.day not in days]
+        self._scan_soon()
+        self._on_change()
+
+    def snooze_days(self, days: List[date]) -> None:
+        tomorrow = date.today() + timedelta(days=1)
+        for day in days:
+            self.state.snooze(day, tomorrow)
+            self._log(f"Reminder postponed for {day}")
+        self.missed = [m for m in self.missed if m.day not in days]
+        self._on_change()
+
+    def skip_today(self) -> None:
+        if self.state:
+            self.skip_days([date.today()], "skipped today")
+
+    def set_paused(self, paused: bool) -> None:
+        if self.state:
+            self.state.set("paused", paused)
+            self._log("Paused" if paused else "Resumed")
+            if not paused:
+                self._set("ok", "Signed in")
+            self._on_change()
+
+    def submit_corrections(self, items: List[Tuple[date, Optional[str], Optional[str]]]):
+        """items: (day, 'HH:MM' or None for in, 'HH:MM' or None for out). Returns [(day, ok, message)]."""
+        results = []
+        reason = self.state.get("reason") or "忘刷卡"
+        for day, t_in, t_out in items:
+            try:
+                with self._lock:
+                    self.client.submit_correction(day, t_in, t_out, reason)
+                    pending = self.client.pending_amendments()
+                if day in pending:
+                    msg = "Sent, waiting for approval"
+                    ok = True
+                else:
+                    msg = "Sent, but not visible in the form list yet: please check on the HR site"
+                    ok = True
+                self._log(f"Correction {day} in={t_in} out={t_out}: {msg}")
+            except (LoginError, SessionExpired):
+                self._auth_failed()
+                results.append((day, False, "Sign-in needed"))
+                break
+            except HRError as exc:
+                ok, msg = False, str(exc)
+                self._log(f"Correction {day} failed: {msg}", "ERROR")
+            results.append((day, ok, msg))
+        self._scan_soon()
+        threading.Thread(target=self.scan, daemon=True).start()
+        return results
+
+    # ------------------------------------------------------------------ status text
+    def _refresh_next(self, now: datetime) -> None:
+        st = self.state
+        today = now.date()
+        t_in, t_out = self._times()
+        text = ""
+        if st.is_skipped(today):
+            text = "Today is skipped"
+        elif now.weekday() < 5 and not st.done(today, "in") and now.time() < t_in:
+            text = f"Punch in at {t_in:%H:%M} today"
+        elif now.weekday() < 5 and not st.done(today, "out") and now.time() < t_out:
+            text = f"Punch out at {t_out:%H:%M} today"
+        else:
+            day = today + timedelta(days=1)
+            for _ in range(10):
+                if day.weekday() < 5 and not st.is_skipped(day):
+                    break
+                day += timedelta(days=1)
+            text = f"Punch in at {t_in:%H:%M} on {day:%a %m-%d}"
+        self.status["next"] = text
+        self._on_change()
