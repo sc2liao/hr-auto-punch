@@ -449,38 +449,40 @@ class HRClient:
 
     @staticmethod
     def _parse_leave_table(body: str) -> List[LeaveItem]:
+        """Rows of the leave list. Columns (checked live Nov 2026): Department, Employee Number, Name,
+        Leave Type, From, To, days, Evidence, Reason, Remarks. Found by header text, not position."""
         items: List[LeaveItem] = []
         headers: List[str] = []
+        date_re = re.compile(r"\d{4}-\d{2}-\d{2}")
         for row in re.findall(r"<tr[^>]*>([\s\S]*?)</tr>", body):
             cells = [_text(c) for c in re.findall(r"<t[dh][^>]*>([\s\S]*?)</t[dh]>", row)]
-            if not headers and any(c.startswith("Leave Type") for c in cells) and any(c.startswith("Duration") for c in cells):
+            if any(c.startswith("Leave Type") for c in cells) and any(c.startswith("From") for c in cells):
                 headers = cells
                 continue
-            if not headers or len(cells) < 7:
+            if not headers or len(cells) != len(headers):
                 continue
 
-            def col(names, default):
+            def col(name):
                 for i, h in enumerate(headers):
-                    if any(h.startswith(n) for n in names):
+                    if h.startswith(name):
                         return i
-                return default
+                return -1
 
-            def at(i):
+            def at(name):
+                i = col(name)
                 return cells[i] if 0 <= i < len(cells) else ""
 
-            leave_type = at(col(("Leave Type",), 3))
-            period = at(col(("Duration",), 5))
-            # a real leave row has a "start ~ end" period and a named type; other tables on the page
-            # (quotas, balances, pagers) can have dates too and must not be listed as leave
-            if not LEAVE_PERIOD_RE.search(period) or not leave_type or leave_type.isdigit():
+            leave_type, start, end = at("Leave Type"), at("From"), at("To")
+            # other tables on the page (quotas, pagers) must not be listed as leave
+            if not leave_type or not date_re.search(start):
                 continue
             items.append(
                 LeaveItem(
                     leave_type=leave_type,
-                    period=period,
-                    length=at(col(("days",), 6)),
-                    reason=at(col(("Reason",), 8)),
-                    remarks=at(col(("Remarks",), 9)),
+                    period=f"{start} ~ {end}",
+                    length=at("days"),
+                    reason=at("Reason"),
+                    remarks=at("Remarks"),
                 )
             )
         items.sort(key=lambda x: x.first_day, reverse=True)
