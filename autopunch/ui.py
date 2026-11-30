@@ -22,6 +22,7 @@ except Exception:  # tray libraries missing: the window still works
 TIME_RE = re.compile(r"^\d{1,2}:\d{2}$")
 # manual scan periods -> number of days back from today
 SCAN_PERIODS = {
+    "Last week": lambda: 7,
     "Last 2 weeks": lambda: 14,
     "Last month": lambda: 31,
     "Last 3 months": lambda: 92,

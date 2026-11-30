@@ -211,8 +211,13 @@ class Engine:
         key = (day.isoformat(), kind)
         try:
             with self._lock:
-                recs = self.client.attendance()
-                rec = recs.get(day)
+                try:
+                    rec = self.client.attendance().get(day)
+                except (LoginError, SessionExpired):
+                    raise
+                except HRError as exc:  # the check is a safety net only: do not let it block the punch
+                    rec = None
+                    self._log(f"Could not read the attendance page before punching ({exc}); punching anyway", "WARN")
                 if rec and not manual:
                     have = rec.clock_in if kind == "in" else rec.clock_out
                     if have:
@@ -231,7 +236,17 @@ class Engine:
                         return msg
                 self.client.punch(kind)
                 time.sleep(2)
-                rec = self.client.attendance().get(day)
+                try:
+                    rec = self.client.attendance().get(day)
+                except (LoginError, SessionExpired):
+                    raise
+                except HRError as exc:
+                    rec = None
+                    self._log(f"Punch {kind} sent, but the attendance page could not be read to confirm it ({exc})", "WARN")
+                    st.mark_done(day, kind)
+                    self._fail.pop(key, None)
+                    self._scan_soon()
+                    return f"Punch {kind} sent (not confirmed)"
             confirmed = rec and (rec.clock_in if kind == "in" else rec.clock_out)
             if not confirmed:
                 raise HRError("Punch was sent but is not visible on the attendance page yet")

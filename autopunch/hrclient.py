@@ -436,7 +436,16 @@ class HRClient:
             if item["type"] == "checkbox" and name.startswith("data[LeaveRecord][utp_"):
                 overrides[name] = item["value"] or "1"
         body = self._fetch(form["action"], build_payload(form, overrides))
-        return self._parse_leave_table(body)
+        items = self._parse_leave_table(body)
+        if not items:  # keep the page so an odd layout can be checked (data/debug is git-ignored)
+            try:
+                folder = os.path.join(paths.data_dir(), "debug")
+                os.makedirs(folder, exist_ok=True)
+                with open(os.path.join(folder, "leave_result.html"), "w", encoding="utf-8") as fh:
+                    fh.write(body)
+            except OSError:
+                pass
+        return items
 
     @staticmethod
     def _parse_leave_table(body: str) -> List[LeaveItem]:
