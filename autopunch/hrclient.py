@@ -444,7 +444,7 @@ class HRClient:
         headers: List[str] = []
         for row in re.findall(r"<tr[^>]*>([\s\S]*?)</tr>", body):
             cells = [_text(c) for c in re.findall(r"<t[dh][^>]*>([\s\S]*?)</t[dh]>", row)]
-            if not headers and any(c.startswith("Leave Type") for c in cells):
+            if not headers and any(c.startswith("Leave Type") for c in cells) and any(c.startswith("Duration") for c in cells):
                 headers = cells
                 continue
             if not headers or len(cells) < 7:
