@@ -384,7 +384,7 @@ class HRClient:
         chunk = body  # rows are recognised by their dated first cell, wherever the table sits
         records: Dict[date, DayRecord] = {}
         for row in re.findall(r"<tr[^>]*>([\s\S]*?)</tr>", chunk):
-            m = re.search(r'<td[^>]*title="(\d{4}-\d{2}-\d{2})"', row)
+            m = re.search(r'<td[^>]*\btitle=["\']?(\d{4}-\d{2}-\d{2})', row)
             if not m:
                 continue
             cells = [_text(c) for c in re.findall(r"<td[^>]*>([\s\S]*?)</td>", row)]
@@ -400,7 +400,7 @@ class HRClient:
                 irregular=cells[7],
             )
         if not records:
-            dated = len(re.findall(r'title="\d{4}-\d{2}-\d{2}"', body))
+            dated = len(re.findall(r'title=["\']?\d{4}-\d{2}-\d{2}', body))
             raise self._not_found(
                 "attendance table", "attendance_page", body, parse_forms(body),
                 f"data_list {'present' if 'data_list' in body else 'missing'}, {dated} dated cells",
