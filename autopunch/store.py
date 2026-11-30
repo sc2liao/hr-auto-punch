@@ -180,6 +180,15 @@ class UserState:
             except OSError:
                 pass
 
+    def reset_log(self) -> None:
+        """Start a fresh log (called at every sign-in); older lines are not kept."""
+        with _lock:
+            for path in (self._log_path, self._log_path + ".old"):
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+
     def tail(self, lines: int = 200) -> str:
         with _lock:
             try:

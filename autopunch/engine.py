@@ -27,8 +27,8 @@ class MissedDay:
     @property
     def what(self) -> str:
         if self.miss_in and self.miss_out:
-            return "in + out"
-        return "in" if self.miss_in else "out"
+            return "Punch in + out"
+        return "Punch in" if self.miss_in else "Punch out"
 
 
 def _parse_hhmm(text: str, fallback: str) -> dtime:
@@ -120,6 +120,7 @@ class Engine:
             self.client = client
             self.username = username
             self.state = UserState(username)
+            self.state.reset_log()  # the log only covers the current sign-in
             self.needs_login = False
             self._fail.clear()
             self._force_scan = True
