@@ -99,6 +99,7 @@ DEFAULTS = {
     "punch_out": "18:00",
     "notify": True,
     "paused": False,
+    "list_partial": False,  # also list days where only the punch-in or only the punch-out is missing
     "late_in": False,  # program started after the punch-in time: punch in anyway (True) or list it as missed (False)
     "skips": {},  # "YYYY-MM-DD" -> note (no punch needed: company event, already handled, ...)
     "done": {},  # "YYYY-MM-DD" -> {"in": "HH:MM:SS", "out": "HH:MM:SS"} what this program sent

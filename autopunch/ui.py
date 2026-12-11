@@ -341,6 +341,7 @@ class StatusWindow(tk.Toplevel):
         self.s_in, self.s_out = tk.StringVar(), tk.StringVar()
         self.s_notify = tk.BooleanVar()
         self.s_late = tk.BooleanVar()
+        self.s_partial = tk.BooleanVar()
         self.s_auto = tk.BooleanVar(value=autostart.enabled())
 
         # 1. when to punch
@@ -356,6 +357,9 @@ class StatusWindow(tk.Toplevel):
         ttk.Checkbutton(box, text="If the program starts after the punch-in time, still punch in "
                                   "(off: the day is listed under Missed days instead)",
                         variable=self.s_late, command=self._toggle_late).grid(row=2, column=0, columnspan=5, sticky="w", pady=(6, 0))
+        ttk.Checkbutton(box, text="Also list days where only one punch (in or out) is missing "
+                                  "(off: only days with no punch at all)",
+                        variable=self.s_partial, command=self._toggle_partial).grid(row=3, column=0, columnspan=5, sticky="w", pady=(2, 0))
 
         # 2. notifications and startup (applied at once)
         box = ttk.LabelFrame(frame, text="Notifications and startup", padding=10)
@@ -430,6 +434,14 @@ class StatusWindow(tk.Toplevel):
         else:
             self.s_late.set(False)
 
+    def _toggle_partial(self):
+        st = self.app.engine.state
+        if st:
+            st.set("list_partial", bool(self.s_partial.get()))
+            self.app.rescan()
+        else:
+            self.s_partial.set(False)
+
     def _toggle_notify(self):
         st = self.app.engine.state
         if st:
@@ -490,6 +502,7 @@ class StatusWindow(tk.Toplevel):
             self.s_out.set(st.get("punch_out"))
             self.s_notify.set(bool(st.get("notify")))
             self.s_late.set(bool(st.get("late_in")))
+            self.s_partial.set(bool(st.get("list_partial")))
 
         # skipped days list
         skipped = dict(eng.skipped_days())
