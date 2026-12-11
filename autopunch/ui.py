@@ -236,7 +236,7 @@ class StatusWindow(tk.Toplevel):
         ttk.Button(bar, text="Skip (no punch needed)", command=lambda: self._decide("skip", "no punch needed")).pack(side="left")
         ttk.Button(bar, text="Already handled", command=lambda: self._decide("skip", "already handled")).pack(side="left", padx=6)
         ttk.Button(bar, text="Scan now", command=self._scan_now).pack(side="right")
-        self.v_period = tk.StringVar(value="Last 2 weeks")
+        self.v_period = tk.StringVar(value="Last week")
         ttk.Combobox(bar, textvariable=self.v_period, values=list(SCAN_PERIODS), state="readonly", width=14).pack(
             side="right", padx=(0, 6)
         )
@@ -245,7 +245,7 @@ class StatusWindow(tk.Toplevel):
             "Send correction: fills the HR 'Punch record amendment' form (you confirm the times first).\n"
             "Skip: no punch needed that day (company event, etc.); the day is never punched or listed again.\n"
             "Already handled: you dealt with it outside the site; same effect as Skip, only the note differs.\n"
-            "The last two weeks are checked on the HR site when the program starts or you sign in. Pick a longer period\n"
+            "The last week is checked on the HR site when the program starts or you sign in. Pick a longer period\n"
             "and press Scan now to list older days. Days you fix on the site disappear by themselves.\n"
             "Skipped days can be restored in Settings."
         )
@@ -340,6 +340,7 @@ class StatusWindow(tk.Toplevel):
         self._settings_loaded_for = None
         self.s_in, self.s_out = tk.StringVar(), tk.StringVar()
         self.s_notify = tk.BooleanVar()
+        self.s_late = tk.BooleanVar()
         self.s_auto = tk.BooleanVar(value=autostart.enabled())
 
         # 1. when to punch
@@ -352,6 +353,9 @@ class StatusWindow(tk.Toplevel):
         ttk.Button(box, text="Save schedule", command=self._save_schedule).grid(row=0, column=4, padx=(20, 0))
         ttk.Label(box, text="24-hour format, for example 09:00 and 18:00. The site only accepts punches from 09:00 to 18:00.",
                   foreground="#555").grid(row=1, column=0, columnspan=5, sticky="w", pady=(4, 0))
+        ttk.Checkbutton(box, text="If the program starts after the punch-in time, still punch in "
+                                  "(off: the day is listed under Missed days instead)",
+                        variable=self.s_late, command=self._toggle_late).grid(row=2, column=0, columnspan=5, sticky="w", pady=(6, 0))
 
         # 2. notifications and startup (applied at once)
         box = ttk.LabelFrame(frame, text="Notifications and startup", padding=10)
@@ -418,6 +422,14 @@ class StatusWindow(tk.Toplevel):
         self.app.rescan()
         messagebox.showinfo("Settings", "Schedule saved.", parent=self)
 
+    def _toggle_late(self):
+        st = self.app.engine.state
+        if st:
+            st.set("late_in", bool(self.s_late.get()))
+            self.app.rescan()
+        else:
+            self.s_late.set(False)
+
     def _toggle_notify(self):
         st = self.app.engine.state
         if st:
@@ -477,6 +489,7 @@ class StatusWindow(tk.Toplevel):
             self.s_in.set(st.get("punch_in"))
             self.s_out.set(st.get("punch_out"))
             self.s_notify.set(bool(st.get("notify")))
+            self.s_late.set(bool(st.get("late_in")))
 
         # skipped days list
         skipped = dict(eng.skipped_days())

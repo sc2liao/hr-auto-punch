@@ -9,12 +9,12 @@ from .hrclient import HRClient, HRError, LoginError, SessionExpired
 from .store import Accounts, UserState
 
 TICK_SECONDS = 10
-SCAN_DAYS_BACK = 14  # the missed-day list covers two weeks; older days are neither listed nor stored
+SCAN_DAYS_BACK = 7  # the automatic missed-day scan covers one week; older days are neither listed nor stored
 RETRY_SCAN_SECONDS = 10 * 60  # after a failed scan (for example offline)
 CORRECTION_REASON = "忘刷卡"  # the one reason the site offers for a missed punch
 DEFAULT_PAGE_DAYS = 45  # the site's attendance page shows about two months by default; longer needs a date search
 SKIP_KEEP_DAYS = 400  # skip decisions are tiny, keep them about a year so long manual scans stay correct
-OUT_GRACE = timedelta(minutes=5)  # keep trying the 18:00 punch for a few minutes
+GRACE = timedelta(minutes=5)  # each automatic punch is tried for a few minutes after its time, never later
 
 
 @dataclass
@@ -64,8 +64,9 @@ class Engine:
         # when to read the HR site and rebuild the missed-day list (it is never saved, only rebuilt)
         self._force_scan = True
         self._retry_after = 0.0
-        self.scan_days = SCAN_DAYS_BACK  # window of the last scan (the automatic one is two weeks)
+        self.scan_days = SCAN_DAYS_BACK  # window of the last scan (the automatic one is one week)
         self.scan_range = None  # (first day, last day) of the last scan
+        self._closed_seen = set()  # (iso day, kind) whose punch window was already seen closing
         self._fail = {}  # (iso day, kind) -> (count, next_try_epoch)
 
     # ------------------------------------------------------------------ lifecycle
@@ -187,8 +188,14 @@ class Engine:
             return
         t_in, t_out = self._times()
         cur = now.time()
-        windows = (("in", t_in, t_out), ("out", t_out, (datetime.combine(today, t_out) + OUT_GRACE).time()))
+        # Punch times must stay at the set times: if the program is late, nothing is punched and
+        # the day is listed under Missed days so a correction (09:00 / 18:00) can be sent.
+        windows = tuple((k, t, self._window_end(k, t)) for k, t in (("in", t_in), ("out", t_out)))
         for kind, start, end in windows:
+            if cur >= end and (today.isoformat(), kind) not in self._closed_seen:
+                self._closed_seen.add((today.isoformat(), kind))
+                if not st.done(today, kind):
+                    self._scan_soon()  # the chance is over: refresh the Missed days list
             if cur < start or cur >= end or st.done(today, kind):
                 continue
             count, retry_at = self._fail.get((today.isoformat(), kind), (0, 0.0))
@@ -285,10 +292,12 @@ class Engine:
     def _scan_soon(self) -> None:
         self._force_scan = True
 
-    def _cutoff(self) -> dtime:
-        """Time after which today's punch-out chance is over (punch-out time + grace)."""
-        _, t_out = self._times()
-        return (datetime.combine(date.today(), t_out) + OUT_GRACE).time()
+    def _window_end(self, kind: str, t: dtime) -> dtime:
+        """Time after which the automatic punch is no longer tried: its time + grace.
+        With the 'punch in late' setting the punch-in stays possible until the punch-out time."""
+        if kind == "in" and self.state.get("late_in"):
+            return self._times()[1]
+        return (datetime.combine(date.today(), t) + GRACE).time()
 
     def _scan_due(self, now: datetime) -> bool:
         """The automatic scan runs when the program starts or you sign in, and after our own punches/corrections."""
@@ -309,24 +318,50 @@ class Engine:
                     recs = self.client.attendance(oldest, today)
                 else:
                     recs = self.client.attendance()
-                pending = self.client.pending_amendments()
-                cutoff = self._cutoff()
+                t_in, t_out = self._times()
+                in_end, out_end = self._window_end("in", t_in), self._window_end("out", t_out)
                 missed: List[MissedDay] = []
+                left_out = []  # days with an empty punch cell that were not listed, and why (for the log)
+                if today not in recs:
+                    left_out.append(f"{today}: not on the attendance page")
                 for day in sorted(recs):
                     rec = recs[day]
                     if day > today or day < oldest:
                         continue
-                    if day == today and now.time() < cutoff:
-                        continue
+                    raw_missing = not rec.clock_in or not rec.clock_out
+                    reason = ""
+                    # a correction waiting for approval is read from the day's own row; it says which times it
+                    # covers, so a pending punch-in correction does not hide a missing punch-out (and vice versa)
+                    cov_in = cov_out = False
                     if st.is_skipped(day):
+                        reason = "skipped"
+                    elif rec.pending_correction:
+                        cov_in, cov_out = rec.correction_sides()
+                    elif rec.has_leave:
+                        reason = f"leave/trip text '{rec.leave_text[:30]}'"
+                    if not reason and not self.client.is_workday(day):
+                        reason = "not a workday"
+                    if reason:
+                        if raw_missing:
+                            left_out.append(f"{day}: {reason}")
                         continue
-                    if day in pending or rec.pending_correction or rec.has_leave:
-                        continue
-                    if not self.client.is_workday(day):
-                        continue
-                    miss_in, miss_out = not rec.clock_in, not rec.clock_out
+                    miss_in = not rec.clock_in and not cov_in
+                    miss_out = not rec.clock_out and not cov_out
+                    if day == today:  # today counts as missed only once the automatic punch chance is over
+                        miss_in = miss_in and now.time() >= in_end
+                        miss_out = miss_out and now.time() >= out_end
                     if miss_in or miss_out:
-                        missed.append(MissedDay(day, miss_in, miss_out, rec.irregular))
+                        note = rec.irregular
+                        if cov_in or cov_out:
+                            sides = " and ".join(n for n, c in (("in", cov_in), ("out", cov_out)) if c)
+                            note = f"correction pending for {sides}"
+                        missed.append(MissedDay(day, miss_in, miss_out, note))
+                    elif raw_missing:
+                        why = "correction pending" if (cov_in or cov_out) else "punch time not over yet"
+                        left_out.append(f"{day}: {why} ('{rec.leave_text[:50]}')")
+                today_rec = recs.get(today)
+                if today_rec is not None:
+                    left_out.append(f"today on site: in='{today_rec.clock_in}' out='{today_rec.clock_out}'")
         except (LoginError, SessionExpired):
             self._auth_failed()
             return []
@@ -342,7 +377,8 @@ class Engine:
         # keep the saved data small: punch markers only for the automatic window, skips for about a year
         st.prune(today - timedelta(days=SCAN_DAYS_BACK), today - timedelta(days=SKIP_KEEP_DAYS))
         self.missed = missed
-        self._log(f"Scan {oldest} to {today}: {len(missed)} day(s) need review")
+        self._log(f"Scan {oldest} to {today}: {len(missed)} day(s) need review"
+                  + (f" ({'; '.join(left_out)})" if left_out else ""))
         if automatic and days_back <= SCAN_DAYS_BACK:
             self._notify_missed_once()
         self._on_change()
@@ -413,13 +449,12 @@ class Engine:
             try:
                 with self._lock:
                     self.client.submit_correction(day, t_in, t_out, reason)
-                    pending = self.client.pending_amendments()
-                if day in pending:
+                    row = self.client.attendance().get(day)
+                ok = True
+                if row is not None and row.pending_correction:
                     msg = "Sent, waiting for approval"
-                    ok = True
                 else:
-                    msg = "Sent, but not visible in the form list yet: please check on the HR site"
-                    ok = True
+                    msg = "Sent, but the attendance page does not show it yet: please check on the HR site"
                 self._log(f"Correction {day} in={t_in} out={t_out}: {msg}")
             except (LoginError, SessionExpired):
                 self._auth_failed()

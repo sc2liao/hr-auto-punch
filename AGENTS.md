@@ -93,6 +93,10 @@ project was written: missed-day scan, skip rules, no double punch, one notificat
   A pending correction shows `Attendance Correction(09:00,18:00)-Apply` in cell 5.
 - Pending forms: `GET /cohu/WfInstances/form_trail`; punch amendments show `申覆日期:YYYY-MM-DD(...)`
   and status `Pending`.
+  **The scan does not use this list.** It once hid unrelated days (a new correction showed up as another date, so
+  two missed days vanished after one was sent). A pending correction is read from the day's own attendance row
+  instead: `Attendance Correction(09:00,18:00) -Applying`; `DayRecord.correction_sides()` reads which times it covers,
+  so a pending punch-in correction does not hide a missing punch-out. Scan window default: one week.
 - Leave records: `GET /cohu/LeaveRecords/personal` holds a search form posting to `/cohu/leave_records` with
   `data[LeaveRecord][start_date|end_date][year|month|day]` (month/day zero-padded) and `utp_*` checkboxes (leave types).
   Result columns: Department, Employee Number, Name, Leave Type, Deputy, Duration, days, Evidence, Reason, Remarks.
@@ -105,6 +109,11 @@ project was written: missed-day scan, skip rules, no double punch, one notificat
   The form button is `data[preview]=Preview`; a final confirm page follows.
   **The final confirm step has never been exercised.** `submit_correction()` finds that button generically and
   `engine.submit_corrections()` verifies the result in `form_trail`. Treat it as unverified.
+
+Debugging page-layout problems: when a form cannot be found, `HRClient._not_found()` saves the fetched page to
+`data/debug/<name>.html` (git-ignored) and lists the forms it saw in the error text. Ask the owner for that file or read it
+from their PC. `parse_forms()` cuts each `<form>` out and parses it alone because `html.parser` can stop early on odd markup;
+`find_form()` finds forms by field name rather than by action text.
 
 ## 7. Rules when changing things
 

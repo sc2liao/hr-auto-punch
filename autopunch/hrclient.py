@@ -187,9 +187,18 @@ class DayRecord:
         low = self.leave_text.lower()
         return "correction" in low and ("-apply" in low or "applying" in low)
 
+    def correction_sides(self) -> Tuple[bool, bool]:
+        """(punch-in covered, punch-out covered) by a correction waiting for approval, read from the row text
+        'Attendance Correction(09:00,18:00) -Applying'. If the times cannot be read, both count as covered."""
+        m = re.search(r"Correction\s*\(([^,)]*),([^)]*)\)", self.leave_text, flags=re.I)
+        if not m:
+            return True, True
+        has_time = lambda t: bool(re.search(r"\d{1,2}:\d{2}", t))
+        return has_time(m.group(1)), has_time(m.group(2))
+
     @property
     def has_leave(self) -> bool:
-        rest = re.sub(r"Attendance Correction\([^)]*\)(-Apply\w*)?", "", self.leave_text, flags=re.I)
+        rest = re.sub(r"Attendance Correction\s*\([^)]*\)(\s*-?\s*Appl\w*)?", "", self.leave_text, flags=re.I)
         return bool(rest.strip())
 
 
@@ -413,9 +422,12 @@ class HRClient:
         result: Dict[date, str] = {}
         for row in re.findall(r"<tr[^>]*>([\s\S]*?)</tr>", body):
             text = _text(row)
-            m = re.search(r"(\d{4}-\d{2}-\d{2})\(([^)]*)\)", text)
+            # the amended day is labelled 申覆日期; fall back to the first "date(weekday)" in the row
+            m = re.search(r"申覆日期\s*[:：]\s*(\d{4}-\d{2}-\d{2})(?:\(([^)]*)\))?", text) or re.search(
+                r"(\d{4}-\d{2}-\d{2})\(([^)]*)\)", text
+            )
             if m and "Pending" in text and "Punch record amendment" in text:
-                result[datetime.strptime(m.group(1), "%Y-%m-%d").date()] = m.group(2)
+                result[datetime.strptime(m.group(1), "%Y-%m-%d").date()] = m.group(2) or ""
         return result
 
     # ----- leave records for a period
