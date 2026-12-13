@@ -101,8 +101,6 @@ DEFAULTS = {
     "paused": False,
     "scan_days": 7,  # how many days back the automatic scan (program start / sign-in) looks
     "show_pending": False,  # also list days whose correction is waiting for approval (marked "Pending")
-    "settings_version": 0,  # bumped when a default changes meaning, so older state.json files get the new value once
-    "list_partial": True,  # list days where only the punch-in or only the punch-out is missing (off: only days with no punch at all)
     "late_in": False,  # program started after the punch-in time: punch in anyway (True) or list it as missed (False)
     "skips": {},  # "YYYY-MM-DD" -> note (no punch needed: company event, already handled, ...)
     "done": {},  # "YYYY-MM-DD" -> {"in": "HH:MM:SS", "out": "HH:MM:SS"} what this program sent
@@ -120,10 +118,6 @@ class UserState:
         data = _read_json(self._path, {})
         self.data = {**DEFAULTS, **data}
         self.data.pop("snooze", None)  # removed feature; drop it from older files
-        if int(self.data.get("settings_version") or 0) < 1:  # v1: days with one missing punch are listed by default
-            self.data["list_partial"] = True
-            self.data["settings_version"] = 1
-            self.save()
         for key in ("skips", "done"):
             if not isinstance(self.data.get(key), dict):
                 self.data[key] = {}

@@ -343,7 +343,6 @@ class StatusWindow(tk.Toplevel):
         self.s_in, self.s_out = tk.StringVar(), tk.StringVar()
         self.s_notify = tk.BooleanVar()
         self.s_late = tk.BooleanVar()
-        self.s_partial = tk.BooleanVar()
         self.s_pending = tk.BooleanVar()
         self.s_scan = tk.StringVar()
         self.s_auto = tk.BooleanVar(value=autostart.enabled())
@@ -374,9 +373,6 @@ class StatusWindow(tk.Toplevel):
         ttk.Label(row, text="(also the period the Scan now box starts with)", foreground="#555").pack(side="left")
         ttk.Checkbutton(box, text="Also show days whose correction is waiting for approval (marked 'Pending')",
                         variable=self.s_pending, command=self._toggle_pending).pack(anchor="w", pady=(6, 0))
-        ttk.Checkbutton(box, text="Also list days where only one punch (in or out) is missing "
-                                  "(on by default; off: only days with no punch at all)",
-                        variable=self.s_partial, command=self._toggle_partial).pack(anchor="w", pady=(2, 0))
 
         # 2. notifications and startup (applied at once)
         box = ttk.LabelFrame(frame, text="Notifications and startup", padding=10)
@@ -470,14 +466,6 @@ class StatusWindow(tk.Toplevel):
         else:
             self.s_pending.set(False)
 
-    def _toggle_partial(self):
-        st = self.app.engine.state
-        if st:
-            st.set("list_partial", bool(self.s_partial.get()))
-            self.app.rescan()
-        else:
-            self.s_partial.set(False)
-
     def _toggle_notify(self):
         st = self.app.engine.state
         if st:
@@ -545,7 +533,6 @@ class StatusWindow(tk.Toplevel):
             self.s_out.set(st.get("punch_out"))
             self.s_notify.set(bool(st.get("notify")))
             self.s_late.set(bool(st.get("late_in")))
-            self.s_partial.set(bool(st.get("list_partial")))
             self.s_pending.set(bool(st.get("show_pending")))
             days = int(st.get("scan_days") or 7)
             label = next((k for k, v in AUTO_SCAN_CHOICES.items() if v == days), "Last week")

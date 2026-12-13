@@ -359,14 +359,9 @@ class Engine:
                     done_in, done_out = st.done(day, "in"), st.done(day, "out")
                     miss_in = not rec.clock_in and not cov_in and not done_in
                     miss_out = not rec.clock_out and not cov_out and not done_out
-                    has_punch = bool(rec.clock_in or rec.clock_out or cov_in or cov_out or done_in or done_out)
                     if day == today:  # today counts as missed only once the automatic punch chance is over
                         miss_in = miss_in and now.time() >= in_end
                         miss_out = miss_out and now.time() >= out_end
-                    if (miss_in or miss_out) and has_punch and not st.get("list_partial"):
-                        left_out.append(f"{day}: only one punch missing (in='{rec.clock_in}' out='{rec.clock_out}' "
-                                        f"text='{rec.leave_text[:40]}'), not listed")
-                        miss_in = miss_out = False
                     if not (miss_in or miss_out) and (cov_in or cov_out) and st.get("show_pending"):
                         missed.append(MissedDay(day, cov_in, cov_out, f"correction waiting for approval ({rec.leave_text[:40]})", True))
                         continue
@@ -380,7 +375,7 @@ class Engine:
                             f"LISTED {day}: in='{rec.clock_in}' out='{rec.clock_out}' "
                             f"text='{rec.leave_text[:50]}' status='{rec.irregular}'"
                         )
-                    elif raw_missing and (cov_in or cov_out or not has_punch):
+                    elif raw_missing:
                         why = "correction pending" if (cov_in or cov_out) else "punch time not over yet"
                         left_out.append(f"{day}: {why} ('{rec.leave_text[:50]}')")
                 today_rec = recs.get(today)
