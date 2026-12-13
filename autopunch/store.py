@@ -99,6 +99,8 @@ DEFAULTS = {
     "punch_out": "18:00",
     "notify": True,
     "paused": False,
+    "scan_days": 7,  # how many days back the automatic scan (program start / sign-in) looks
+    "show_pending": False,  # also list days whose correction is waiting for approval (marked "Pending")
     "list_partial": False,  # also list days where only the punch-in or only the punch-out is missing
     "late_in": False,  # program started after the punch-in time: punch in anyway (True) or list it as missed (False)
     "skips": {},  # "YYYY-MM-DD" -> note (no punch needed: company event, already handled, ...)

@@ -29,6 +29,8 @@ SCAN_PERIODS = {
     "Last 6 months": lambda: 183,
     "This year": lambda: max(14, (date.today() - date(date.today().year, 1, 1)).days),
 }
+# periods offered for the automatic scan (start-up / sign-in) -> days back; same labels as SCAN_PERIODS
+AUTO_SCAN_CHOICES = {"Last week": 7, "Last 2 weeks": 14, "Last month": 31, "Last 3 months": 92, "Last 6 months": 183}
 COLORS = {
     "ok": (46, 160, 67),
     "idle": (130, 130, 130),
@@ -245,7 +247,7 @@ class StatusWindow(tk.Toplevel):
             "Send correction: fills the HR 'Punch record amendment' form (you confirm the times first).\n"
             "Skip: no punch needed that day (company event, etc.); the day is never punched or listed again.\n"
             "Already handled: you dealt with it outside the site; same effect as Skip, only the note differs.\n"
-            "The last week is checked on the HR site when the program starts or you sign in. Pick a longer period\n"
+            "The period set in Settings is checked when the program starts or you sign in. Pick a longer period\n"
             "and press Scan now to list older days. Days you fix on the site disappear by themselves.\n"
             "Skipped days can be restored in Settings."
         )
@@ -342,6 +344,8 @@ class StatusWindow(tk.Toplevel):
         self.s_notify = tk.BooleanVar()
         self.s_late = tk.BooleanVar()
         self.s_partial = tk.BooleanVar()
+        self.s_pending = tk.BooleanVar()
+        self.s_scan = tk.StringVar()
         self.s_auto = tk.BooleanVar(value=autostart.enabled())
 
         # 1. when to punch
@@ -357,9 +361,22 @@ class StatusWindow(tk.Toplevel):
         ttk.Checkbutton(box, text="If the program starts after the punch-in time, still punch in "
                                   "(off: the day is listed under Missed days instead)",
                         variable=self.s_late, command=self._toggle_late).grid(row=2, column=0, columnspan=5, sticky="w", pady=(6, 0))
+
+        # 1b. what the Missed days list shows
+        box = ttk.LabelFrame(frame, text="Missed days list", padding=10)
+        box.pack(fill="x", pady=(0, 8))
+        row = ttk.Frame(box)
+        row.pack(fill="x")
+        ttk.Label(row, text="Check at start-up and sign-in:").pack(side="left")
+        combo = ttk.Combobox(row, textvariable=self.s_scan, values=list(AUTO_SCAN_CHOICES), state="readonly", width=16)
+        combo.pack(side="left", padx=8)
+        combo.bind("<<ComboboxSelected>>", lambda _e: self._save_scan_days())
+        ttk.Label(row, text="(also the period the Scan now box starts with)", foreground="#555").pack(side="left")
+        ttk.Checkbutton(box, text="Also show days whose correction is waiting for approval (marked 'Pending')",
+                        variable=self.s_pending, command=self._toggle_pending).pack(anchor="w", pady=(6, 0))
         ttk.Checkbutton(box, text="Also list days where only one punch (in or out) is missing "
                                   "(off: only days with no punch at all)",
-                        variable=self.s_partial, command=self._toggle_partial).grid(row=3, column=0, columnspan=5, sticky="w", pady=(2, 0))
+                        variable=self.s_partial, command=self._toggle_partial).pack(anchor="w", pady=(2, 0))
 
         # 2. notifications and startup (applied at once)
         box = ttk.LabelFrame(frame, text="Notifications and startup", padding=10)
@@ -398,9 +415,12 @@ class StatusWindow(tk.Toplevel):
 
     def _send(self):
         days = set(self._selected_days())
-        items = [m for m in self.app.engine.missed if m.day in days]
+        chosen = [m for m in self.app.engine.missed if m.day in days]
+        items = [m for m in chosen if not m.pending]
         if not items:
-            messagebox.showinfo("Missed days", "Select one or more days first.", parent=self)
+            msg = ("Those days already have a correction waiting for approval." if chosen
+                   else "Select one or more days first.")
+            messagebox.showinfo("Missed days", msg, parent=self)
             return
         CorrectionDialog(self.app, items, self.app.send_corrections)
 
@@ -433,6 +453,22 @@ class StatusWindow(tk.Toplevel):
             self.app.rescan()
         else:
             self.s_late.set(False)
+
+    def _save_scan_days(self):
+        st = self.app.engine.state
+        days = AUTO_SCAN_CHOICES.get(self.s_scan.get())
+        if st and days:
+            st.set("scan_days", days)
+            self.v_period.set(self.s_scan.get())
+            self.app.rescan(days)
+
+    def _toggle_pending(self):
+        st = self.app.engine.state
+        if st:
+            st.set("show_pending", bool(self.s_pending.get()))
+            self.app.rescan()
+        else:
+            self.s_pending.set(False)
 
     def _toggle_partial(self):
         st = self.app.engine.state
@@ -479,20 +515,27 @@ class StatusWindow(tk.Toplevel):
         # missed days
         current = set(self.tree.get_children())
         wanted = {m.day.isoformat(): m for m in eng.missed}
+        self.tree.tag_configure("pending", foreground="#888")
+        for iid in current & set(wanted):  # a day may change from "to do" to "pending" between scans
+            m = wanted[iid]
+            self.tree.item(iid, values=(iid, f"{m.day:%a}", m.what, m.note), tags=("pending",) if m.pending else ())
         if current != set(wanted):
             for iid in current - set(wanted):
                 self.tree.delete(iid)
             for iid in sorted(set(wanted) - current):
                 m = wanted[iid]
-                self.tree.insert("", "end", iid=iid, values=(iid, f"{m.day:%a}", m.what, m.note))
+                self.tree.insert("", "end", iid=iid, values=(iid, f"{m.day:%a}", m.what, m.note),
+                                 tags=("pending",) if m.pending else ())
             ordered = sorted(self.tree.get_children())
             for index, iid in enumerate(ordered):
                 self.tree.move(iid, "", index)
-        n = len(eng.missed)
+        n = len([m for m in eng.missed if not m.pending])
+        waiting = len(eng.missed) - n
         span = f" ({eng.scan_range[0]} to {eng.scan_range[1]})" if eng.scan_range else ""
         self.v_missed_hint.set(
-            f"{n} day{'s' if n != 1 else ''} without a full punch record{span}. Pick what to do with each."
-            if n else f"Nothing to review{span}."
+            (f"{n} day{'s' if n != 1 else ''} to review{span}. Pick what to do with each." if n
+             else f"Nothing to review{span}.")
+            + (f" {waiting} more waiting for approval." if waiting else "")
         )
 
         # settings (load once per user)
@@ -503,6 +546,11 @@ class StatusWindow(tk.Toplevel):
             self.s_notify.set(bool(st.get("notify")))
             self.s_late.set(bool(st.get("late_in")))
             self.s_partial.set(bool(st.get("list_partial")))
+            self.s_pending.set(bool(st.get("show_pending")))
+            days = int(st.get("scan_days") or 7)
+            label = next((k for k, v in AUTO_SCAN_CHOICES.items() if v == days), "Last week")
+            self.s_scan.set(label)
+            self.v_period.set(label)
 
         # skipped days list
         skipped = dict(eng.skipped_days())

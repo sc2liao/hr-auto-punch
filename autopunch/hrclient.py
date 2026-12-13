@@ -375,24 +375,11 @@ class HRClient:
         return f"Sent {button['label'] or 'punch ' + kind}"
 
     # ----- attendance
-    def attendance(self, start: Optional[date] = None, end: Optional[date] = None) -> Dict[date, DayRecord]:
-        """Attendance rows. Without dates: what the page shows by default (about two months).
-        With dates: the same search the page's own date selectors do."""
-        body = self._fetch("/AttRecords/personal")
-        if start and end:
-            all_forms = parse_forms(body)
-            form = find_form(all_forms, "[AttRecord][started]", r"/att_records/?$")
-            if form is None:
-                raise self._not_found("attendance search form", "attendance_page", body, all_forms)
-            overrides = {}
-            for prefix, day in (("started", start), ("ended", end)):
-                overrides[f"data[AttRecord][{prefix}][year]"] = str(day.year)
-                overrides[f"data[AttRecord][{prefix}][month]"] = f"{day.month:02d}"
-                overrides[f"data[AttRecord][{prefix}][day]"] = f"{day.day:02d}"
-            body = self._fetch(form["action"], build_payload(form, overrides))
-        chunk = body  # rows are recognised by their dated first cell, wherever the table sits
+    @staticmethod
+    def _parse_attendance(body: str) -> Dict[date, DayRecord]:
+        """Rows are recognised by their dated first cell, wherever the table sits."""
         records: Dict[date, DayRecord] = {}
-        for row in re.findall(r"<tr[^>]*>([\s\S]*?)</tr>", chunk):
+        for row in re.findall(r"<tr[^>]*>([\s\S]*?)</tr>", body):
             m = re.search(r'<td[^>]*\btitle=["\']?(\d{4}-\d{2}-\d{2})', row)
             if not m:
                 continue
@@ -408,12 +395,48 @@ class HRClient:
                 leave_text=cells[5],
                 irregular=cells[7],
             )
+        return records
+
+    def attendance(self, start: Optional[date] = None, end: Optional[date] = None) -> Dict[date, DayRecord]:
+        """Attendance rows. The site shows 20 days per page (newest first). Without dates: page 1 only.
+        With a start date: further pages (the page's own 'next page' list) are read until that day is covered;
+        if that fails, the page's date search is used instead."""
+        body = self._fetch("/AttRecords/personal")
+        records = self._parse_attendance(body)
         if not records:
             dated = len(re.findall(r'title=["\']?\d{4}-\d{2}-\d{2}', body))
             raise self._not_found(
                 "attendance table", "attendance_page", body, parse_forms(body),
                 f"data_list {'present' if 'data_list' in body else 'missing'}, {dated} dated cells",
             )
+        if not start or min(records) <= start:
+            return records
+        total = re.search(r"共\s*(\d+)\s*頁", body)
+        last_page = min(int(total.group(1)) if total else 1, 30)
+        try:
+            page = 2
+            while min(records) > start and page <= last_page:
+                more = self._parse_attendance(self._fetch(f"/AttRecords/personal_listing/page:{page}", ajax=True))
+                if not more:
+                    break
+                records.update(more)
+                page += 1
+            if min(records) <= start or page > last_page:
+                return records
+        except HRError:
+            pass
+        # fall back to the page's own date search
+        all_forms = parse_forms(body)
+        form = find_form(all_forms, "[AttRecord][started]", r"/att_records/?$")
+        if form is None:
+            return records  # best effort: what the pages gave
+        overrides = {}
+        for prefix, day in (("started", start), ("ended", end or date.today())):
+            overrides[f"data[AttRecord][{prefix}][year]"] = str(day.year)
+            overrides[f"data[AttRecord][{prefix}][month]"] = f"{day.month:02d}"
+            overrides[f"data[AttRecord][{prefix}][day]"] = f"{day.day:02d}"
+        found = self._parse_attendance(self._fetch(form["action"], build_payload(form, overrides)))
+        records.update(found)
         return records
 
     def pending_amendments(self) -> Dict[date, str]:

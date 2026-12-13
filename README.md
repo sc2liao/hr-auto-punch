@@ -14,7 +14,7 @@ send the "Punch record amendment" form for days you missed.
 - **Workdays** come from the site's own calendar (rest days, public holidays, make-up days). Saturday and
   Sunday are never punched unless the site marks a make-up workday. If the calendar cannot be read, it
   falls back to Monday-Friday.
-- **Missed days:** when the program starts or you sign in, it checks the last week for workdays with no punch,
+- **Missed days:** when the program starts or you sign in, it checks the last week (changeable in Settings) for workdays with no punch,
   no leave and no correction form (holidays and rest days are left out). To list older days, pick a longer period
   (up to this year) on the *Missed days* tab and press *Scan now*; that scan does not send a notification.
   The list is never saved: it is rebuilt from the HR site each time, so only your skip decisions are stored

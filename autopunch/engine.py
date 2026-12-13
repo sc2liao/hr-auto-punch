@@ -9,10 +9,9 @@ from .hrclient import HRClient, HRError, LoginError, SessionExpired
 from .store import Accounts, UserState
 
 TICK_SECONDS = 10
-SCAN_DAYS_BACK = 7  # the automatic missed-day scan covers one week; older days are neither listed nor stored
+SCAN_DAYS_BACK = 7  # default for the automatic scan (a setting); older days are neither listed nor stored
 RETRY_SCAN_SECONDS = 10 * 60  # after a failed scan (for example offline)
 CORRECTION_REASON = "忘刷卡"  # the one reason the site offers for a missed punch
-DEFAULT_PAGE_DAYS = 45  # the site's attendance page shows about two months by default; longer needs a date search
 SKIP_KEEP_DAYS = 400  # skip decisions are tiny, keep them about a year so long manual scans stay correct
 GRACE = timedelta(minutes=5)  # each automatic punch is tried for a few minutes after its time, never later
 
@@ -23,9 +22,12 @@ class MissedDay:
     miss_in: bool
     miss_out: bool
     note: str = ""
+    pending: bool = False  # a correction for these times is already waiting for approval (miss_* = what it covers)
 
     @property
     def what(self) -> str:
+        if self.pending:
+            return "Pending: in + out" if self.miss_in and self.miss_out else ("Pending: in" if self.miss_in else "Pending: out")
         if self.miss_in and self.miss_out:
             return "Punch in + out"
         return "Punch in" if self.miss_in else "Punch out"
@@ -125,7 +127,7 @@ class Engine:
             self.needs_login = False
             self._fail.clear()
             self._force_scan = True
-            self.scan_days = SCAN_DAYS_BACK
+            self.scan_days = self._auto_days()
         self._log(f"Signed in as {username}")
         self._set("ok", "Signed in")
 
@@ -303,21 +305,28 @@ class Engine:
         """The automatic scan runs when the program starts or you sign in, and after our own punches/corrections."""
         return self._force_scan and time.time() >= self._retry_after
 
-    def scan(self, days_back: int = SCAN_DAYS_BACK, automatic: bool = False) -> List[MissedDay]:
+    def _auto_days(self) -> int:
+        """Days back covered by the automatic scan (setting 'scan_days', one week by default)."""
+        try:
+            days = int(self.state.get("scan_days")) if self.state else SCAN_DAYS_BACK
+        except (TypeError, ValueError):
+            days = SCAN_DAYS_BACK
+        return min(max(days, 1), 366)
+
+    def scan(self, days_back: Optional[int] = None, automatic: bool = False) -> List[MissedDay]:
         """Read the HR site and rebuild the list of workdays that still need a punch. Nothing is saved."""
         if not self.client or not self.state:
             return []
         st = self.state
+        if days_back is None:
+            days_back = self._auto_days()
         self._force_scan = False
         try:
             with self._lock:
                 now = datetime.now()
                 today = now.date()
                 oldest = today - timedelta(days=days_back)
-                if days_back > DEFAULT_PAGE_DAYS:
-                    recs = self.client.attendance(oldest, today)
-                else:
-                    recs = self.client.attendance()
+                recs = self.client.attendance(oldest, today)
                 t_in, t_out = self._times()
                 in_end, out_end = self._window_end("in", t_in), self._window_end("out", t_out)
                 missed: List[MissedDay] = []
@@ -358,6 +367,9 @@ class Engine:
                         left_out.append(f"{day}: only one punch missing (in='{rec.clock_in}' out='{rec.clock_out}' "
                                         f"text='{rec.leave_text[:40]}'), not listed")
                         miss_in = miss_out = False
+                    if not (miss_in or miss_out) and (cov_in or cov_out) and st.get("show_pending"):
+                        missed.append(MissedDay(day, cov_in, cov_out, f"correction waiting for approval ({rec.leave_text[:40]})", True))
+                        continue
                     if miss_in or miss_out:
                         note = rec.irregular
                         if cov_in or cov_out:
@@ -387,26 +399,27 @@ class Engine:
         self.scan_days = days_back
         self.scan_range = (oldest, today)
         # keep the saved data small: punch markers only for the automatic window, skips for about a year
-        st.prune(today - timedelta(days=SCAN_DAYS_BACK), today - timedelta(days=SKIP_KEEP_DAYS))
+        st.prune(today - timedelta(days=max(self._auto_days(), 7)), today - timedelta(days=SKIP_KEEP_DAYS))
         self.missed = missed
         self._log(f"Scan {oldest} to {today}: {len(missed)} day(s) need review"
                   + (f" ({'; '.join(left_out)})" if left_out else ""))
-        if automatic and days_back <= SCAN_DAYS_BACK:
+        if automatic and days_back <= self._auto_days():
             self._notify_missed_once()
         self._on_change()
         return missed
 
     def _notify_missed_once(self) -> None:
         st = self.state
-        signature = ",".join(f"{m.day}:{m.what}" for m in self.missed)
-        if not self.missed:
+        todo = [m for m in self.missed if not m.pending]  # days already waiting for approval need no notice
+        signature = ",".join(f"{m.day}:{m.what}" for m in todo)
+        if not todo:
             if st.get("notified_sig"):
                 st.set("notified_sig", "")
             return
         if signature != st.get("notified_sig"):
             st.set("notified_sig", signature)
             if st.get("notify"):
-                n = len(self.missed)
+                n = len(todo)
                 self._on_event("HR Auto Punch", f"{n} day{'s' if n != 1 else ''} with missing punches need review.")
 
     # ------------------------------------------------------------------ user decisions

@@ -96,7 +96,13 @@ project was written: missed-day scan, skip rules, no double punch, one notificat
   **The scan does not use this list.** It once hid unrelated days (a new correction showed up as another date, so
   two missed days vanished after one was sent). A pending correction is read from the day's own attendance row
   instead: `Attendance Correction(09:00,18:00) -Applying`; `DayRecord.correction_sides()` reads which times it covers,
-  so a pending punch-in correction does not hide a missing punch-out. Scan window default: one week.
+  so a pending punch-in correction does not hide a missing punch-out. While a correction is pending the site blanks the
+  On/Off cells (`Attendance Correction(09:00,No)`: `No` = that side has no correction), so `state.done` (punches this program
+  made and confirmed) is used as well. Settings (per user, `state.json`): `scan_days` (automatic scan, default 7),
+  `show_pending` (list pending days, marked `Pending`), `list_partial` (also days with only one punch missing),
+  `late_in` (punch in even when started late).
+- Attendance table paging: 20 days per page, newest first; older pages are `GET /cohu/AttRecords/personal_listing/page:N`
+  (ajax; `共N頁` gives N). `HRClient.attendance(start, end)` walks them, with the date search as a fallback. **Paging unverified live.**
 - Leave records: `GET /cohu/LeaveRecords/personal` holds a search form posting to `/cohu/leave_records` with
   `data[LeaveRecord][start_date|end_date][year|month|day]` (month/day zero-padded) and `utp_*` checkboxes (leave types).
   Result columns: Department, Employee Number, Name, Leave Type, Deputy, Duration, days, Evidence, Reason, Remarks.
