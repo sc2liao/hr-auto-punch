@@ -375,7 +375,7 @@ class StatusWindow(tk.Toplevel):
         ttk.Checkbutton(box, text="Also show days whose correction is waiting for approval (marked 'Pending')",
                         variable=self.s_pending, command=self._toggle_pending).pack(anchor="w", pady=(6, 0))
         ttk.Checkbutton(box, text="Also list days where only one punch (in or out) is missing "
-                                  "(off: only days with no punch at all)",
+                                  "(on by default; off: only days with no punch at all)",
                         variable=self.s_partial, command=self._toggle_partial).pack(anchor="w", pady=(2, 0))
 
         # 2. notifications and startup (applied at once)
